@@ -298,15 +298,7 @@ object EscPosPrinter {
 
         var socket: BluetoothSocket? = null
         try {
-            val activeSocket: BluetoothSocket = try {
-                device.createRfcommSocketToServiceRecord(SPP_UUID).also { it.connect() }
-            } catch (primaryEx: Exception) {
-                // Fallback for printers with non-standard SDP channel
-                val method = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
-                val fallback = method.invoke(device, 1) as BluetoothSocket
-                fallback.connect()
-                fallback
-            }
+            val activeSocket = connectBestRfcommSocket(device)
             socket = activeSocket
 
             val data = bitmapToEscPosBytes(bitmap)
@@ -324,5 +316,39 @@ object EscPosPrinter {
         } finally {
             runCatching { socket?.close() }
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun connectBestRfcommSocket(device: BluetoothDevice): BluetoothSocket {
+        val attempts: List<() -> BluetoothSocket> = listOf(
+            { device.createInsecureRfcommSocketToServiceRecord(SPP_UUID) },
+            { device.createRfcommSocketToServiceRecord(SPP_UUID) },
+            {
+                val m = device.javaClass.getMethod("createInsecureRfcommSocket", Int::class.javaPrimitiveType)
+                m.invoke(device, 1) as BluetoothSocket
+            },
+            {
+                val m = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+                m.invoke(device, 1) as BluetoothSocket
+            },
+            {
+                val m = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+                m.invoke(device, 2) as BluetoothSocket
+            }
+        )
+
+        var lastError: Exception? = null
+        for (factory in attempts) {
+            var candidate: BluetoothSocket? = null
+            try {
+                candidate = factory()
+                candidate.connect()
+                return candidate
+            } catch (ex: Exception) {
+                lastError = ex
+                runCatching { candidate?.close() }
+            }
+        }
+        throw lastError ?: IllegalStateException("Printer se Bluetooth connection nahi ho paya")
     }
 }

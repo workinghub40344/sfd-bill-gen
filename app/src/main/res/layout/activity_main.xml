@@ -37,11 +37,13 @@
 
                 <TextView
                     android:id="@+id/tvShopTitle"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
                     android:text="Sukhdev Dabha"
                     android:textColor="@color/white"
-                    android:textSize="20sp"
+                    android:textSize="18sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -51,14 +53,16 @@
                     android:layout_marginTop="2dp"
                     android:background="@drawable/bg_printer_chip"
                     android:clickable="true"
+                    android:ellipsize="end"
                     android:focusable="true"
+                    android:maxLines="1"
                     android:paddingStart="8dp"
                     android:paddingTop="4dp"
                     android:paddingEnd="8dp"
                     android:paddingBottom="4dp"
                     android:text="Printer: Select Bluetooth"
                     android:textColor="@color/white"
-                    android:textSize="12sp" />
+                    android:textSize="11sp" />
             </LinearLayout>
 
             <com.google.android.material.button.MaterialButton
@@ -175,17 +179,19 @@
                 android:id="@+id/tvCartSummary"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:maxLines="1"
                 android:text="0 Items"
                 android:textColor="@color/text_secondary"
-                android:textSize="13sp" />
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/tvCartTotal"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:maxLines="1"
                 android:text="₹0"
                 android:textColor="@color/text_primary"
-                android:textSize="22sp"
+                android:textSize="20sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
@@ -194,7 +200,10 @@
             style="@style/Widget.Material3.Button.OutlinedButton"
             android:layout_width="wrap_content"
             android:layout_height="48dp"
-            android:layout_marginEnd="8dp"
+            android:layout_marginEnd="6dp"
+            android:minWidth="0dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
             android:text="Clear"
             android:textColor="@color/danger"
             app:strokeColor="@color/danger" />
@@ -204,11 +213,11 @@
             android:layout_width="wrap_content"
             android:layout_height="48dp"
             android:backgroundTint="@color/primary"
-            android:paddingStart="20dp"
-            android:paddingEnd="20dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
             android:text="Bill / Print"
             android:textColor="@color/white"
-            android:textSize="15sp"
+            android:textSize="14sp"
             android:textStyle="bold" />
     </LinearLayout>
 
