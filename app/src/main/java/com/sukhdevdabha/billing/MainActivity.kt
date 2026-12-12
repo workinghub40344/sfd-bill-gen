@@ -133,6 +133,9 @@ class MainActivity : AppCompatActivity() {
             binding.lockOverlay.visibility = View.VISIBLE
             binding.tvLockReason.text = state.reason
             binding.tvLockWhatsapp.text = "WhatsApp: ${state.whatsapp}"
+            if (state.plan.equals("monthly", ignoreCase = true) && state.price > 0) {
+                binding.tvPlanMonthly.text = "• Monthly Plan — ₹${state.price} / 30 Days"
+            }
         }
     }
 
@@ -434,6 +437,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSettingsDialog() {
         val sBinding = DialogSettingsBinding.inflate(layoutInflater)
+        val licState = SubscriptionManager.checkOfflineState(this)
+        val statusLabel = if (licState.isAllowed) "● ACTIVE" else "● LOCKED / EXPIRED"
+        val planLabel = licState.plan.replaceFirstChar { it.uppercase() }
+        val expiryText = licState.expiryDate.ifBlank { "Not Synced" }
+        sBinding.tvSubStatusSettings.text = "$statusLabel • $planLabel (₹${licState.price})\nValid Till: $expiryText\nSupport WhatsApp: ${licState.whatsapp}"
+
         sBinding.etShopName.setText(settings.shopName)
         sBinding.etShopAddress.setText(settings.address)
         sBinding.etShopPhone.setText(settings.phone)
