@@ -284,8 +284,11 @@ class MainActivity : AppCompatActivity() {
 
         if (state.isAllowed && !viewingPlansManually) {
             binding.lockOverlay.visibility = View.GONE
+            updateBanners(state)
             return
         }
+        binding.tvBroadcastBanner.visibility = View.GONE
+        binding.tvExpiryWarningBanner.visibility = View.GONE
 
         binding.lockOverlay.visibility = View.VISIBLE
         binding.tvLockReason.text = state.reason
@@ -371,6 +374,14 @@ class MainActivity : AppCompatActivity() {
                 binding.btnLockPayUpi.visibility = View.GONE
                 binding.btnLockWhatsapp.text = "Support WhatsApp: ${state.whatsapp}"
             }
+            LockReason.OFFLINE_CAP_EXCEEDED -> {
+                styleBadge("ONLINE SYNC REQUIRED", "#DBEAFE", "#1D4ED8")
+                binding.tvLockIcon.text = "📡"
+                binding.tvLockTitle.text = "Internet Sync Zaroori Hai"
+                binding.plansContainer.visibility = View.GONE
+                binding.btnLockPayUpi.visibility = View.GONE
+                binding.btnLockWhatsapp.text = "Support WhatsApp: ${state.whatsapp}"
+            }
             else -> {
                 styleBadge("VERIFICATION REQUIRED", "#DBEAFE", "#1D4ED8")
                 binding.tvLockIcon.text = "🌐"
@@ -382,12 +393,45 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateBanners(state: LicenseState) {
+        if (state.broadcastMessage.isNotBlank()) {
+            binding.tvBroadcastBanner.text = "📢 ${state.broadcastMessage}"
+            binding.tvBroadcastBanner.visibility = View.VISIBLE
+        } else {
+            binding.tvBroadcastBanner.visibility = View.GONE
+        }
+
+        if (state.daysRemaining in 0L..2L) {
+            val isTrial = state.status.equals("trial", true) || state.plan.equals("trial", true)
+            val whenText = if (state.daysRemaining == 0L) "aaj" else "${state.daysRemaining} din me"
+            binding.tvExpiryWarningBanner.text = if (isTrial) {
+                "⏳ Free Trial $whenText samapt hoga — Upgrade Karein ›"
+            } else {
+                "⚠️ Aapka plan $whenText expire hoga — Renew Karein ›"
+            }
+            binding.tvExpiryWarningBanner.visibility = View.VISIBLE
+        } else {
+            binding.tvExpiryWarningBanner.visibility = View.GONE
+        }
+    }
+
     private fun setupHeader() {
         binding.tvShopTitle.text = settings.shopName.ifBlank { "Sukhdev Dabha" }
         updatePrinterStatusLabel()
+        updateDailySalesChip()
 
         binding.tvPrinterStatus.setOnClickListener {
             ensureBtPermissionsAndPickPrinter()
+        }
+        binding.tvTodaySaleChip.setOnClickListener {
+            showDailyReportDialog()
+        }
+        binding.tvBroadcastBanner.setOnClickListener {
+            it.visibility = View.GONE
+        }
+        binding.tvExpiryWarningBanner.setOnClickListener {
+            viewingPlansManually = true
+            applyLicenseUi(SubscriptionManager.checkOfflineState(this))
         }
         binding.btnSettings.setOnClickListener {
             showSettingsDialog()
@@ -406,10 +450,57 @@ class MainActivity : AppCompatActivity() {
 
     private fun updatePrinterStatusLabel() {
         binding.tvPrinterStatus.text = if (settings.savedPrinterAddress.isNotBlank()) {
-            "Printer: ${settings.savedPrinterName.ifBlank { settings.savedPrinterAddress }} (Tap to change)"
+            "Printer: ${settings.savedPrinterName.ifBlank { settings.savedPrinterAddress }}"
         } else {
-            "Printer: Tap to Select Bluetooth"
+            "Printer: Select Bluetooth"
         }
+    }
+
+    private fun updateDailySalesChip() {
+        val summary = SalesTracker.getSummary(this)
+        binding.tvTodaySaleChip.text = "📊 Aaj: ${summary.billsCount} • ₹${summary.totalAmount}"
+    }
+
+    private fun showDailyReportDialog() {
+        val summary = SalesTracker.getSummary(this)
+        val recentText = if (summary.logs.isEmpty()) {
+            "Aaj abhi tak koi bill print nahi hua hai."
+        } else {
+            summary.logs.asReversed().take(25).joinToString("\n") {
+                "Bill #${it.billNo}  •  ${it.time}  •  ${it.qty} items  •  ₹${it.total}"
+            }
+        }
+        val prevText = if (summary.prevDate.isNotBlank()) {
+            "\n\nKal (${summary.prevDate}): ${summary.prevBills} Bills • ₹${summary.prevAmount}"
+        } else ""
+
+        val msg = "Date: ${summary.date}\n" +
+            "Total Bills: ${summary.billsCount}\n" +
+            "Total Items: ${summary.itemsQty}\n" +
+            "Today Total Sale: ₹${summary.totalAmount}$prevText\n\n" +
+            "Recent Bills:\n$recentText"
+
+        AlertDialog.Builder(this)
+            .setTitle("📊 Aaj Ka Sale Report")
+            .setMessage(msg)
+            .setPositiveButton("Print Day Report") { _, _ ->
+                val bmp = EscPosPrinter.renderDayReportBitmap(settings, summary)
+                executePrint(bmp) {}
+            }
+            .setNeutralButton("Reset Today") { _, _ ->
+                AlertDialog.Builder(this)
+                    .setTitle("Reset Today Sales?")
+                    .setMessage("Kya aaj ka sale counter 0 par reset karein?")
+                    .setPositiveButton("Reset") { _, _ ->
+                        SalesTracker.resetToday(this)
+                        updateDailySalesChip()
+                        Toast.makeText(this, "Today sales reset", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     private fun setupTabs() {
@@ -559,6 +650,8 @@ class MainActivity : AppCompatActivity() {
                 val bmp = EscPosPrinter.renderReceiptBitmap(settings, items, billNumber, note)
                 executePrint(bmp) {
                     if (!isReprint) {
+                        SalesTracker.recordSale(this, billNumber, items)
+                        updateDailySalesChip()
                         lastPrintedItems = items.map { it.copy() }
                         lastPrintedBillNo = MenuRepository.incrementBillNumber(this)
                         lastPrintedNote = note
@@ -766,6 +859,11 @@ class MainActivity : AppCompatActivity() {
             settingsDialog.dismiss()
             viewingPlansManually = true
             applyLicenseUi(SubscriptionManager.checkOfflineState(this))
+        }
+
+        sBinding.btnDailyReportSettings.setOnClickListener {
+            settingsDialog.dismiss()
+            showDailyReportDialog()
         }
 
         sBinding.btnLogoutUser.setOnClickListener {

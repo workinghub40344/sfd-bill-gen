@@ -25,6 +25,7 @@ enum class LockReason {
     SUBSCRIPTION_EXPIRED,
     DEVICE_MISMATCH,
     DATE_TAMPERED,
+    OFFLINE_CAP_EXCEEDED,
     SYNC_REQUIRED
 }
 
@@ -45,6 +46,8 @@ data class LicenseState(
     val daysRemaining: Long,
     val whatsapp: String,
     val upiId: String,
+    val broadcastMessage: String,
+    val maxOfflineDays: Int,
     val reason: String,
     val forcedNotice: String = ""
 )
@@ -54,6 +57,7 @@ object SubscriptionManager {
     private val SUPABASE_KEY = BuildConfig.SUPABASE_KEY
     private const val DEFAULT_WHATSAPP = "8504866930"
     const val DEFAULT_UPI_ID = "somecreative911674@axl"
+    private const val DEFAULT_MAX_OFFLINE_DAYS = 7
 
     private const val PREFS_NAME = "sukhdev_lic_cache"
     private const val KEY_USER_ID = "saved_user_id"
@@ -62,6 +66,7 @@ object SubscriptionManager {
     private const val KEY_PAYLOAD = "payload"
     private const val KEY_SIG = "sig"
     private const val KEY_LAST_SEEN = "last_seen_date"
+    private const val KEY_LAST_ONLINE_SYNC = "last_online_sync"
     private const val KEY_FALLBACK_DEV_ID = "fallback_device_id"
     private const val HMAC_SECRET = "SukhdevDabha_2026_Lic_Key_#91"
 
@@ -128,9 +133,9 @@ object SubscriptionManager {
         return raw.trim().lowercase(Locale.US).removePrefix("usr_")
     }
 
-    private fun fetchRow(rowId: String): JSONObject? {
+    private fun fetchUserAndBroadcast(rowId: String): Pair<JSONObject?, String> {
         val encoded = URLEncoder.encode(rowId, "UTF-8")
-        val url = URL("$SUPABASE_BASE?id=eq.$encoded&select=*")
+        val url = URL("$SUPABASE_BASE?id=in.($encoded,cfg_broadcast)&select=*")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 8000
@@ -146,7 +151,20 @@ object SubscriptionManager {
             throw IllegalStateException("Server error HTTP $code")
         }
         val arr = JSONArray(body)
-        return if (arr.length() > 0) arr.getJSONObject(0) else null
+        var userRow: JSONObject? = null
+        var broadcastMsg = ""
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val id = o.optString("id")
+            if (id == rowId) {
+                userRow = o
+            } else if (id == "cfg_broadcast" && o.optBoolean("is_enabled", false)) {
+                val bDesc = runCatching { JSONObject(o.optString("description", "{}")) }
+                    .getOrNull()
+                broadcastMsg = bDesc?.optString("message", "")?.trim() ?: ""
+            }
+        }
+        return userRow to broadcastMsg
     }
 
     private fun patchDescription(rowId: String, desc: JSONObject) {
@@ -179,8 +197,10 @@ object SubscriptionManager {
                 throw IllegalArgumentException("User ID aur Password dono bharein.")
             }
             val rowId = "usr_$cleanId"
-            val row = fetchRow(rowId)
-                ?: throw IllegalStateException("User ID '$cleanId' nahi mila. Admin se check karwayein.")
+            val (row, broadcastMsg) = fetchUserAndBroadcast(rowId)
+            if (row == null) {
+                throw IllegalStateException("User ID '$cleanId' nahi mila. Admin se check karwayein.")
+            }
 
             val descStr = row.optString("description", "{}")
             val desc = runCatching { JSONObject(descStr) }.getOrDefault(JSONObject())
@@ -200,6 +220,7 @@ object SubscriptionManager {
                 desc.put("device_name", localDevName)
                 desc.put("session_token", newToken)
                 desc.put("app_version", BuildConfig.VERSION_NAME)
+                desc.put("last_sync", todayStr())
                 val tag = "$localDevName ($localDevId)"
                 if (!history.contains(localDevId)) {
                     history = if (history.isBlank()) tag else "$history, $tag"
@@ -227,7 +248,7 @@ object SubscriptionManager {
                     .apply()
             }
 
-            buildAndCacheState(context, cleanId, row, desc, boundDevId)
+            buildAndCacheState(context, cleanId, row, desc, boundDevId, broadcastMsg)
         }
     }
 
@@ -238,7 +259,8 @@ object SubscriptionManager {
                 return@runCatching notLoggedInState()
             }
             val rowId = "usr_$userId"
-            val row = fetchRow(rowId) ?: run {
+            val (row, broadcastMsg) = fetchUserAndBroadcast(rowId)
+            if (row == null) {
                 logout(context)
                 return@runCatching notLoggedInState("Account update ya remove hua hai. Dobara login karein.")
             }
@@ -256,19 +278,16 @@ object SubscriptionManager {
             val serverToken = desc.optString("session_token", "").trim()
             val serverPass = desc.optString("password", "")
 
-            // If Admin reset/unbound device -> force logout immediately instead of re-claiming!
             if (boundDevId.isBlank()) {
                 logout(context)
                 return@runCatching notLoggedInState("Admin ne aapka device reset kiya hai. Dobara login karein.")
             }
 
-            // If Admin changed password -> force logout
             if (localPassSig.isNotBlank() && serverPass.isNotBlank() && sign(serverPass) != localPassSig) {
                 logout(context)
                 return@runCatching notLoggedInState("Password badal diya gaya hai. Naye password se login karein.")
             }
 
-            // If same device but session token was reset/rotated -> force logout
             if (boundDevId == localDevId && serverToken.isNotBlank() && localToken.isNotBlank() && serverToken != localToken) {
                 logout(context)
                 return@runCatching notLoggedInState("Session expire ho gaya hai. Dobara login karein.")
@@ -276,6 +295,7 @@ object SubscriptionManager {
 
             var needsPatch = false
             var history = desc.optString("device_history", "").trim()
+            val today = todayStr()
             if (boundDevId != localDevId) {
                 val blockedTag = "$localDevName ($localDevId) [Blocked]"
                 if (!history.contains(localDevId)) {
@@ -292,12 +312,16 @@ object SubscriptionManager {
                     desc.put("app_version", BuildConfig.VERSION_NAME)
                     needsPatch = true
                 }
+                if (desc.optString("last_sync", "") != today) {
+                    desc.put("last_sync", today)
+                    needsPatch = true
+                }
             }
             if (needsPatch) {
                 runCatching { patchDescription(rowId, desc) }
             }
 
-            buildAndCacheState(context, userId, row, desc, boundDevId)
+            buildAndCacheState(context, userId, row, desc, boundDevId, broadcastMsg)
         }
     }
 
@@ -306,7 +330,8 @@ object SubscriptionManager {
         userId: String,
         row: JSONObject,
         desc: JSONObject,
-        boundDevId: String
+        boundDevId: String,
+        broadcastMsg: String
     ): LicenseState {
         val isEnabled = row.optBoolean("is_enabled", true)
         val shopName = row.optString("name", "").ifBlank { desc.optString("shop_name", "SFD Bill Gen") }
@@ -332,6 +357,7 @@ object SubscriptionManager {
         }
         val whatsapp = desc.optString("whatsapp", DEFAULT_WHATSAPP).ifBlank { DEFAULT_WHATSAPP }
         val upiId = desc.optString("upi_id", DEFAULT_UPI_ID).ifBlank { DEFAULT_UPI_ID }
+        val maxOfflineDays = desc.optInt("max_offline_days", DEFAULT_MAX_OFFLINE_DAYS).coerceAtLeast(1)
 
         val cacheObj = JSONObject().apply {
             put("user_id", userId)
@@ -348,25 +374,28 @@ object SubscriptionManager {
             put("whatsapp", whatsapp)
             put("upi_id", upiId)
             put("device_id", boundDevId)
+            put("broadcast_message", broadcastMsg)
+            put("max_offline_days", maxOfflineDays)
         }
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val prevLastSeen = prefs.getString(KEY_LAST_SEEN, "") ?: ""
-        saveCache(context, cacheObj)
-        return evaluateCache(context, cacheObj, todayStr(), prevLastSeen)
-    }
-
-    private fun saveCache(context: Context, cacheObj: JSONObject) {
-        val payload = cacheObj.toString()
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val today = todayStr()
         val prevLastSeen = prefs.getString(KEY_LAST_SEEN, "") ?: ""
-        val newLastSeen = if (today > prevLastSeen) today else prevLastSeen
+        saveCache(context, cacheObj, today)
+        return evaluateCache(context, cacheObj, today, prevLastSeen, today)
+    }
+
+    private fun saveCache(context: Context, cacheObj: JSONObject, onlineSyncDate: String) {
+        val payload = cacheObj.toString()
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prevLastSeen = prefs.getString(KEY_LAST_SEEN, "") ?: ""
+        val newLastSeen = if (onlineSyncDate > prevLastSeen) onlineSyncDate else prevLastSeen
 
         prefs.edit()
             .putString(KEY_PAYLOAD, payload)
             .putString(KEY_SIG, sign(payload))
             .putString(KEY_LAST_SEEN, newLastSeen)
+            .putString(KEY_LAST_ONLINE_SYNC, onlineSyncDate)
             .apply()
     }
 
@@ -379,6 +408,7 @@ object SubscriptionManager {
         val payload = prefs.getString(KEY_PAYLOAD, null)
         val sig = prefs.getString(KEY_SIG, null)
         val lastSeen = prefs.getString(KEY_LAST_SEEN, "") ?: ""
+        val lastOnlineSync = prefs.getString(KEY_LAST_ONLINE_SYNC, "") ?: ""
         val today = todayStr()
 
         if (payload.isNullOrBlank() || sig != sign(payload)) {
@@ -396,7 +426,7 @@ object SubscriptionManager {
                 reason = "License data error. Internet ON karke Refresh karein."
             )
 
-        val state = evaluateCache(context, obj, today, lastSeen)
+        val state = evaluateCache(context, obj, today, lastSeen, lastOnlineSync)
         if (state.isAllowed && today > lastSeen) {
             prefs.edit().putString(KEY_LAST_SEEN, today).apply()
         }
@@ -407,7 +437,8 @@ object SubscriptionManager {
         context: Context,
         obj: JSONObject,
         today: String,
-        lastSeen: String
+        lastSeen: String,
+        lastOnlineSync: String
     ): LicenseState {
         val userId = obj.optString("user_id", getSavedUserId(context))
         val shopName = obj.optString("shop_name", "SFD Bill Gen")
@@ -423,6 +454,8 @@ object SubscriptionManager {
         val whatsapp = obj.optString("whatsapp", DEFAULT_WHATSAPP).ifBlank { DEFAULT_WHATSAPP }
         val upiId = obj.optString("upi_id", DEFAULT_UPI_ID).ifBlank { DEFAULT_UPI_ID }
         val boundDevId = obj.optString("device_id", "")
+        val broadcastMsg = obj.optString("broadcast_message", "")
+        val maxOfflineDays = obj.optInt("max_offline_days", DEFAULT_MAX_OFFLINE_DAYS).coerceAtLeast(1)
         val localDevId = getLocalDeviceId(context)
         val daysLeft = calcDaysRemaining(today, expiry)
 
@@ -443,6 +476,8 @@ object SubscriptionManager {
             daysRemaining = daysLeft,
             whatsapp = whatsapp,
             upiId = upiId,
+            broadcastMessage = broadcastMsg,
+            maxOfflineDays = maxOfflineDays,
             reason = reasonText
         )
 
@@ -471,6 +506,16 @@ object SubscriptionManager {
                 false,
                 LockReason.DATE_TAMPERED,
                 "Phone ki date piche ki gayi hai ($today < $lastSeen).\nSahi date set karke Internet ON karein aur Refresh dabayein."
+            )
+        }
+
+        // Offline grace cap: require quick 1-sec online sync at least once every maxOfflineDays
+        val daysSinceOnline = if (lastOnlineSync.isBlank()) 999L else calcDaysRemaining(lastOnlineSync, today)
+        if (daysSinceOnline > maxOfflineDays.toLong()) {
+            return makeState(
+                false,
+                LockReason.OFFLINE_CAP_EXCEEDED,
+                "App $daysSinceOnline dino se offline chal raha hai (Limit: $maxOfflineDays din).\nKripya Internet ON karke Refresh Status dabayein."
             )
         }
 
@@ -535,6 +580,8 @@ object SubscriptionManager {
         daysRemaining = 0,
         whatsapp = DEFAULT_WHATSAPP,
         upiId = DEFAULT_UPI_ID,
+        broadcastMessage = "",
+        maxOfflineDays = DEFAULT_MAX_OFFLINE_DAYS,
         reason = reason,
         forcedNotice = forcedNotice
     )

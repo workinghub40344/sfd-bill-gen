@@ -55,12 +55,24 @@
                     android:id="@+id/btnUpgradeSettings"
                     android:layout_width="0dp"
                     android:layout_height="40dp"
-                    android:layout_marginEnd="6dp"
+                    android:layout_marginEnd="4dp"
                     android:layout_weight="1"
                     android:backgroundTint="@color/primary"
                     android:text="Pay / Plans"
                     android:textColor="@color/white"
-                    android:textSize="12sp" />
+                    android:textSize="11sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDailyReportSettings"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="4dp"
+                    android:layout_weight="1"
+                    android:text="Day Sale"
+                    android:textColor="@color/accent"
+                    android:textSize="11sp"
+                    app:strokeColor="@color/accent" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnLogoutUser"
@@ -68,9 +80,9 @@
                     android:layout_width="0dp"
                     android:layout_height="40dp"
                     android:layout_weight="1"
-                    android:text="Switch User"
+                    android:text="Logout"
                     android:textColor="@color/danger"
-                    android:textSize="12sp"
+                    android:textSize="11sp"
                     app:strokeColor="@color/danger" />
             </LinearLayout>
         </LinearLayout>

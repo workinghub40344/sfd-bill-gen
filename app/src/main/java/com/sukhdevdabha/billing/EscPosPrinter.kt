@@ -208,6 +208,91 @@ object EscPosPrinter {
         return bitmap
     }
 
+    fun renderDayReportBitmap(
+        settings: ShopSettings,
+        summary: DailySalesSummary
+    ): Bitmap {
+        val contentWidth = PAPER_WIDTH_PX - (PADDING_X * 2)
+        val nowStr = SimpleDateFormat("dd/MM/yyyy hh:mm a", Locale.getDefault()).format(Date())
+
+        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textSize = 34f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val boldPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textSize = 23f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val normalPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textSize = 22f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+        }
+        val totalPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textSize = 30f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val linePaint = Paint().apply {
+            color = Color.BLACK
+            strokeWidth = 2f
+        }
+
+        val shopLayout = makeLayout(settings.shopName.ifBlank { "Sukhdev Dabha" }, titlePaint, contentWidth, Layout.Alignment.ALIGN_CENTER)
+        val subLayout = makeLayout("DAILY SALE REPORT\nDate: ${summary.date}  ($nowStr)", boldPaint, contentWidth, Layout.Alignment.ALIGN_CENTER)
+        val recentLogs = summary.logs.takeLast(35)
+        val logLinesText = if (recentLogs.isEmpty()) {
+            "Aaj koi bill print nahi hua hai."
+        } else {
+            recentLogs.joinToString("\n") { "#${it.billNo}   ${it.time}   ${it.qty} items   ₹${it.total}" }
+        }
+        val logsLayout = makeLayout(logLinesText, normalPaint, contentWidth, Layout.Alignment.ALIGN_NORMAL)
+
+        var totalHeight = 20
+        totalHeight += shopLayout.height + 6
+        totalHeight += subLayout.height + 16
+        totalHeight += 120 // Totals block
+        totalHeight += logsLayout.height + 40
+
+        val bitmap = Bitmap.createBitmap(PAPER_WIDTH_PX, totalHeight.coerceAtLeast(220), Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.WHITE)
+
+        var y = 14f
+        fun drawCentered(layout: StaticLayout) {
+            canvas.save()
+            canvas.translate(PADDING_X.toFloat(), y)
+            layout.draw(canvas)
+            canvas.restore()
+            y += layout.height + 6f
+        }
+
+        drawCentered(shopLayout)
+        drawCentered(subLayout)
+        canvas.drawLine(PADDING_X.toFloat(), y, (PAPER_WIDTH_PX - PADDING_X).toFloat(), y, linePaint)
+        y += 28f
+
+        canvas.drawText("Total Bills:", PADDING_X.toFloat(), y, boldPaint)
+        drawRightAligned(canvas, "${summary.billsCount}", (PAPER_WIDTH_PX - PADDING_X).toFloat(), y, boldPaint)
+        y += 30f
+
+        canvas.drawText("Total Items:", PADDING_X.toFloat(), y, normalPaint)
+        drawRightAligned(canvas, "${summary.itemsQty}", (PAPER_WIDTH_PX - PADDING_X).toFloat(), y, normalPaint)
+        y += 34f
+
+        canvas.drawText("TODAY SALE:", PADDING_X.toFloat(), y, boldPaint)
+        drawRightAligned(canvas, "₹${summary.totalAmount}", (PAPER_WIDTH_PX - PADDING_X).toFloat(), y, totalPaint)
+        y += 18f
+
+        canvas.drawLine(PADDING_X.toFloat(), y, (PAPER_WIDTH_PX - PADDING_X).toFloat(), y, linePaint)
+        y += 12f
+        drawCentered(logsLayout)
+
+        return bitmap
+    }
+
     private fun drawRightAligned(canvas: Canvas, text: String, rightX: Float, baselineY: Float, paint: Paint) {
         val width = paint.measureText(text)
         canvas.drawText(text, rightX - width, baselineY, paint)
