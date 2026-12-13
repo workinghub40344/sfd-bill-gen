@@ -9,12 +9,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
 import android.view.View
 import android.widget.ArrayAdapter
+import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -45,6 +50,7 @@ class MainActivity : AppCompatActivity() {
 
     private val printExecutor = Executors.newSingleThreadExecutor()
     private lateinit var menuAdapter: MenuAdapter
+    private var selectedPlanName: String = "monthly"
 
     private val btPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -89,27 +95,166 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupLockOverlay() {
+        fun refreshPlanCardsSelection() {
+            binding.cardPlanMonthly.setBackgroundResource(
+                if (selectedPlanName == "monthly") R.drawable.bg_plan_featured else R.drawable.bg_card_elevated
+            )
+            binding.cardPlanQuarterly.setBackgroundResource(
+                if (selectedPlanName == "quarterly") R.drawable.bg_plan_featured else R.drawable.bg_card_elevated
+            )
+            binding.cardPlanYearly.setBackgroundResource(
+                if (selectedPlanName == "yearly") R.drawable.bg_plan_featured else R.drawable.bg_card_elevated
+            )
+        }
+
+        binding.cardPlanMonthly.setOnClickListener {
+            selectedPlanName = "monthly"
+            refreshPlanCardsSelection()
+        }
+        binding.cardPlanQuarterly.setOnClickListener {
+            selectedPlanName = "quarterly"
+            refreshPlanCardsSelection()
+        }
+        binding.cardPlanYearly.setOnClickListener {
+            selectedPlanName = "yearly"
+            refreshPlanCardsSelection()
+        }
+        refreshPlanCardsSelection()
+
         binding.btnLockRetry.setOnClickListener {
-            Toast.makeText(this, "Checking subscription...", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Status check ho raha hai...", Toast.LENGTH_SHORT).show()
             syncSubscriptionInBackground()
         }
+
+        binding.btnLockLogout.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Switch User / Logout?")
+                .setMessage("Kya aap dusri User ID se login karna chahte hain?")
+                .setPositiveButton("Logout") { _, _ ->
+                    SubscriptionManager.logout(this)
+                    applyLicenseUi(SubscriptionManager.checkOfflineState(this))
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
         binding.btnLockWhatsapp.setOnClickListener {
             val state = SubscriptionManager.checkOfflineState(this)
-            val wa = state.whatsapp.ifBlank { "8504866930" }
-            val msg = "Hello, Sukhdev Dabha Billing app ka subscription renew/activate karna hai."
-            val url = "https://wa.me/91$wa?text=${android.net.Uri.encode(msg)}"
-            runCatching {
-                startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
-            }.onFailure {
-                Toast.makeText(this, "WhatsApp: $wa", Toast.LENGTH_LONG).show()
+            val chosenPrice = when (selectedPlanName) {
+                "quarterly" -> state.quarterlyPrice
+                "yearly" -> state.yearlyPrice
+                else -> state.monthlyPrice
             }
+            val msg = if (state.lockReason == LockReason.DEVICE_MISMATCH) {
+                "Hello Admin, meri User ID '${state.userId}' dusre device (${state.boundDeviceName}) par locked hai. Please '${state.localDeviceName}' ke liye reset kar dein."
+            } else {
+                "Hello Admin, SFD Bill Gen activate karna hai.\nUser ID: ${state.userId}\nPlan: ${selectedPlanName.uppercase()} (₹$chosenPrice)\nDevice: ${state.localDeviceName}"
+            }
+            openWhatsApp(state.whatsapp, msg)
+        }
+
+        binding.btnLockSubmitUtr.setOnClickListener {
+            val state = SubscriptionManager.checkOfflineState(this)
+            val chosenPrice = when (selectedPlanName) {
+                "quarterly" -> state.quarterlyPrice
+                "yearly" -> state.yearlyPrice
+                else -> state.monthlyPrice
+            }
+            val wrap = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(48, 24, 48, 8)
+            }
+            val etUtr = EditText(this).apply {
+                hint = "12-digit UTR / Transaction ID"
+                inputType = InputType.TYPE_CLASS_TEXT
+                setSingleLine()
+            }
+            wrap.addView(etUtr)
+            AlertDialog.Builder(this)
+                .setTitle("Submit Payment Reference")
+                .setMessage("Selected: ${selectedPlanName.uppercase()} (₹$chosenPrice)\nPayment karne ke baad UTR / Ref number dalein:")
+                .setView(wrap)
+                .setPositiveButton("Submit") { _, _ ->
+                    val utr = etUtr.text.toString().trim()
+                    if (utr.length < 4) {
+                        Toast.makeText(this, "Valid UTR / Ref No. dalein", Toast.LENGTH_SHORT).show()
+                        return@setPositiveButton
+                    }
+                    Toast.makeText(this, "UTR bheja ja raha hai...", Toast.LENGTH_SHORT).show()
+                    printExecutor.execute {
+                        val res = SubscriptionManager.submitUtr(this, selectedPlanName, chosenPrice, utr)
+                        runOnUiThread {
+                            res.onSuccess {
+                                Toast.makeText(this, "UTR saved! Admin approve karte hi app chalega.", Toast.LENGTH_LONG).show()
+                                openWhatsApp(
+                                    state.whatsapp,
+                                    "Payment Done!\nUser ID: ${state.userId}\nPlan: ${selectedPlanName.uppercase()} (₹$chosenPrice)\nUTR: $utr"
+                                )
+                            }.onFailure { err ->
+                                Toast.makeText(this, "Failed: ${err.message}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        // Login overlay wiring
+        binding.tvLoginDeviceInfo.text =
+            "Device: ${SubscriptionManager.getLocalDeviceName()} • Lock ID: ${SubscriptionManager.getLocalDeviceId(this).take(8)}"
+
+        binding.btnLoginSubmit.setOnClickListener {
+            val uid = binding.etLoginUserId.text.toString().trim()
+            val pwd = binding.etLoginPassword.text.toString().trim()
+            binding.tvLoginError.visibility = View.GONE
+            if (uid.isBlank() || pwd.isBlank()) {
+                binding.tvLoginError.text = "User ID aur Password dono dalein."
+                binding.tvLoginError.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            binding.btnLoginSubmit.isEnabled = false
+            binding.btnLoginSubmit.text = "Verifying..."
+            printExecutor.execute {
+                val res = SubscriptionManager.login(this, uid, pwd)
+                runOnUiThread {
+                    binding.btnLoginSubmit.isEnabled = true
+                    binding.btnLoginSubmit.text = "Login & Verify Device"
+                    res.onSuccess { state ->
+                        binding.etLoginPassword.setText("")
+                        applyLicenseUi(state)
+                    }.onFailure { err ->
+                        binding.tvLoginError.text = err.message ?: "Login fail ho gaya."
+                        binding.tvLoginError.visibility = View.VISIBLE
+                    }
+                }
+            }
+        }
+
+        binding.btnLoginWhatsappHelp.setOnClickListener {
+            openWhatsApp(
+                "8504866930",
+                "Hello Admin, mujhe SFD Bill Gen ke liye User ID aur Password chahiye. Device: ${SubscriptionManager.getLocalDeviceName()}"
+            )
+        }
+    }
+
+    private fun openWhatsApp(whatsappNumber: String, message: String) {
+        val wa = whatsappNumber.ifBlank { "8504866930" }
+        val url = "https://wa.me/91$wa?text=${android.net.Uri.encode(message)}"
+        runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+        }.onFailure {
+            Toast.makeText(this, "WhatsApp: $wa", Toast.LENGTH_LONG).show()
         }
     }
 
     private fun checkSubscription() {
         val offlineState = SubscriptionManager.checkOfflineState(this)
         applyLicenseUi(offlineState)
-        syncSubscriptionInBackground()
+        if (offlineState.lockReason != LockReason.NOT_LOGGED_IN) {
+            syncSubscriptionInBackground()
+        }
     }
 
     private fun syncSubscriptionInBackground() {
@@ -119,7 +264,6 @@ class MainActivity : AppCompatActivity() {
                 res.onSuccess { state ->
                     applyLicenseUi(state)
                 }.onFailure {
-                    // Offline: keep offline evaluation
                     applyLicenseUi(SubscriptionManager.checkOfflineState(this))
                 }
             }
@@ -127,14 +271,96 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyLicenseUi(state: LicenseState) {
+        if (state.lockReason == LockReason.NOT_LOGGED_IN) {
+            binding.loginOverlay.visibility = View.VISIBLE
+            binding.lockOverlay.visibility = View.GONE
+            return
+        }
+        binding.loginOverlay.visibility = View.GONE
+
         if (state.isAllowed) {
             binding.lockOverlay.visibility = View.GONE
+            return
+        }
+
+        binding.lockOverlay.visibility = View.VISIBLE
+        binding.tvLockReason.text = state.reason
+        binding.tvLockUserDevice.text =
+            "User ID: ${state.userId} | Your Device: ${state.localDeviceName}" +
+                if (state.boundDeviceName.isNotBlank()) "\nRegistered Device: ${state.boundDeviceName}" else ""
+
+        binding.tvPlanMonthlyPrice.text = "₹${state.monthlyPrice}"
+        binding.tvPlanQuarterlyPrice.text = "₹${state.quarterlyPrice}"
+        binding.tvPlanYearlyPrice.text = "₹${state.yearlyPrice}"
+
+        val qSave = (state.monthlyPrice * 3) - state.quarterlyPrice
+        binding.tvPlanQuarterlySub.text = if (qSave > 0) "90 Days • Save ₹$qSave" else "90 Days Validity"
+        val ySave = (state.monthlyPrice * 12) - state.yearlyPrice
+        binding.tvPlanYearlySub.text = if (ySave > 0) "365 Days • Save ₹$ySave" else "365 Days Unlimited"
+
+        binding.tvLockUpiHint.text = if (state.upiId.isNotBlank()) {
+            "UPI Pay: ${state.upiId} • WhatsApp: ${state.whatsapp}"
         } else {
-            binding.lockOverlay.visibility = View.VISIBLE
-            binding.tvLockReason.text = state.reason
-            binding.tvLockWhatsapp.text = "WhatsApp: ${state.whatsapp}"
-            if (state.plan.equals("monthly", ignoreCase = true) && state.price > 0) {
-                binding.tvPlanMonthly.text = "• Monthly Plan — ₹${state.price} / 30 Days"
+            "PhonePe / GPay / WhatsApp Support: ${state.whatsapp}"
+        }
+
+        fun styleBadge(text: String, bgHex: String, fgHex: String) {
+            binding.tvLockBadge.text = text
+            binding.tvLockBadge.setTextColor(Color.parseColor(fgHex))
+            binding.tvLockBadge.background = GradientDrawable().apply {
+                setColor(Color.parseColor(bgHex))
+                cornerRadius = 100f
+            }
+        }
+
+        when (state.lockReason) {
+            LockReason.TRIAL_EXPIRED -> {
+                styleBadge("TRIAL PERIOD EXPIRED", "#FEF3C7", "#B45309")
+                binding.tvLockIcon.text = "⏳"
+                binding.tvLockTitle.text = "Free Trial Samapt Ho Gaya"
+                binding.plansContainer.visibility = View.VISIBLE
+                binding.btnLockSubmitUtr.visibility = View.VISIBLE
+                binding.btnLockWhatsapp.text = "Plan Activate Karne Ke Liye WhatsApp Karein"
+            }
+            LockReason.SUBSCRIPTION_EXPIRED -> {
+                styleBadge("SUBSCRIPTION EXPIRED", "#FEE2E2", "#C62828")
+                binding.tvLockIcon.text = "💳"
+                binding.tvLockTitle.text = "Subscription Renew Karein"
+                binding.plansContainer.visibility = View.VISIBLE
+                binding.btnLockSubmitUtr.visibility = View.VISIBLE
+                binding.btnLockWhatsapp.text = "Renew Karne Ke Liye WhatsApp Karein"
+            }
+            LockReason.ADMIN_BLOCKED -> {
+                styleBadge("PAUSED / BLOCKED BY ADMIN", "#FEE2E2", "#C62828")
+                binding.tvLockIcon.text = "⛔"
+                binding.tvLockTitle.text = "Admin Dwara App Band Hai"
+                binding.plansContainer.visibility = View.VISIBLE
+                binding.btnLockSubmitUtr.visibility = View.VISIBLE
+                binding.btnLockWhatsapp.text = "Admin Se WhatsApp Par Baat Karein"
+            }
+            LockReason.DEVICE_MISMATCH -> {
+                styleBadge("SINGLE DEVICE LOCK", "#F3E8FF", "#6B21A8")
+                binding.tvLockIcon.text = "📱"
+                binding.tvLockTitle.text = "Dusre Device Par Login Hai"
+                binding.plansContainer.visibility = View.GONE
+                binding.btnLockSubmitUtr.visibility = View.GONE
+                binding.btnLockWhatsapp.text = "Device Reset Ke Liye WhatsApp Karein"
+            }
+            LockReason.DATE_TAMPERED -> {
+                styleBadge("DATE / TIME ERROR", "#FEE2E2", "#C62828")
+                binding.tvLockIcon.text = "🕒"
+                binding.tvLockTitle.text = "Phone Ki Date Galat Hai"
+                binding.plansContainer.visibility = View.GONE
+                binding.btnLockSubmitUtr.visibility = View.GONE
+                binding.btnLockWhatsapp.text = "Support WhatsApp: ${state.whatsapp}"
+            }
+            else -> {
+                styleBadge("VERIFICATION REQUIRED", "#DBEAFE", "#1D4ED8")
+                binding.tvLockIcon.text = "🌐"
+                binding.tvLockTitle.text = "Internet Verification Zaroori Hai"
+                binding.plansContainer.visibility = View.GONE
+                binding.btnLockSubmitUtr.visibility = View.GONE
+                binding.btnLockWhatsapp.text = "Support WhatsApp: ${state.whatsapp}"
             }
         }
     }
@@ -438,10 +664,24 @@ class MainActivity : AppCompatActivity() {
     private fun showSettingsDialog() {
         val sBinding = DialogSettingsBinding.inflate(layoutInflater)
         val licState = SubscriptionManager.checkOfflineState(this)
-        val statusLabel = if (licState.isAllowed) "● ACTIVE" else "● LOCKED / EXPIRED"
-        val planLabel = licState.plan.replaceFirstChar { it.uppercase() }
-        val expiryText = licState.expiryDate.ifBlank { "Not Synced" }
-        sBinding.tvSubStatusSettings.text = "$statusLabel • $planLabel (₹${licState.price})\nValid Till: $expiryText\nSupport WhatsApp: ${licState.whatsapp}"
+        val isTrial = licState.status.equals("trial", true) || licState.plan.equals("trial", true)
+        if (isTrial) {
+            val dLeft = licState.daysRemaining.coerceAtLeast(0)
+            sBinding.tvSubBadgeSettings.text = "⏳ TRIAL PERIOD • $dLeft DAYS LEFT"
+            sBinding.tvSubBadgeSettings.setTextColor(Color.parseColor("#B45309"))
+            sBinding.tvSubStatusSettings.text =
+                "User ID: ${licState.userId.ifBlank { "-" }}\nPlan: Free Trial (No payment yet)\nTrial Ends: ${licState.expiryDate.ifBlank { "-" }}\nDevice: ${licState.localDeviceName}\nSupport WhatsApp: ${licState.whatsapp}"
+        } else {
+            val statusLabel = if (licState.isAllowed) "● ACTIVE PAID PLAN" else "● LOCKED / EXPIRED"
+            sBinding.tvSubBadgeSettings.text = statusLabel
+            sBinding.tvSubBadgeSettings.setTextColor(
+                Color.parseColor(if (licState.isAllowed) "#1B5E20" else "#C62828")
+            )
+            val planLabel = licState.plan.replaceFirstChar { it.uppercase() }
+            val expiryText = licState.expiryDate.ifBlank { "Not Synced" }
+            sBinding.tvSubStatusSettings.text =
+                "User ID: ${licState.userId.ifBlank { "-" }}\nPlan: $planLabel (₹${licState.activePrice})\nValid Till: $expiryText\nDevice: ${licState.localDeviceName}\nSupport WhatsApp: ${licState.whatsapp}"
+        }
 
         sBinding.etShopName.setText(settings.shopName)
         sBinding.etShopAddress.setText(settings.address)
@@ -494,7 +734,7 @@ class MainActivity : AppCompatActivity() {
                 .show()
         }
 
-        AlertDialog.Builder(this)
+        val settingsDialog = AlertDialog.Builder(this)
             .setView(sBinding.root)
             .setPositiveButton("Save") { _, _ ->
                 settings = collectSettingsFromDialog()
@@ -503,7 +743,22 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Settings Saved", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+
+        sBinding.btnLogoutUser.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Switch User / Logout?")
+                .setMessage("Isse aap dusri User ID se login kar sakenge (Device lock ke saath).")
+                .setPositiveButton("Logout") { _, _ ->
+                    settingsDialog.dismiss()
+                    SubscriptionManager.logout(this)
+                    applyLicenseUi(SubscriptionManager.checkOfflineState(this))
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        settingsDialog.show()
     }
 
     private fun showItemOptionsDialog(item: MenuItem) {

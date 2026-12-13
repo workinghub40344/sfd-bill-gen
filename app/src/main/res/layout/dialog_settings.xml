@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content">
 
@@ -27,11 +28,12 @@
             android:padding="12dp">
 
             <TextView
+                android:id="@+id/tvSubBadgeSettings"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Subscription Status"
+                android:text="SUBSCRIPTION &amp; ACCOUNT"
                 android:textColor="@color/primary"
-                android:textSize="13sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -39,9 +41,20 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="Active • Monthly (₹99)\nValid till: 2027-01-10"
+                android:text="Trial Period • Valid till: -"
                 android:textColor="@color/text_primary"
-                android:textSize="14sp" />
+                android:textSize="13sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnLogoutUser"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginTop="8dp"
+                android:text="Switch User / Logout"
+                android:textColor="@color/danger"
+                android:textSize="12sp"
+                app:strokeColor="@color/danger" />
         </LinearLayout>
 
         <TextView
