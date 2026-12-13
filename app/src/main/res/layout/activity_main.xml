@@ -303,7 +303,7 @@
                     android:background="#F8FAFC"
                     android:gravity="center"
                     android:padding="8dp"
-                    android:text="User ID: - | Device: -"
+                    android:text="User ID: -"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
             </LinearLayout>
@@ -464,41 +464,30 @@
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <TextView
-                    android:id="@+id/tvLockUpiHint"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:background="@drawable/bg_card_elevated"
-                    android:gravity="center"
-                    android:padding="10dp"
-                    android:text="UPI ID / PhonePe / GPay: 8504866930"
-                    android:textColor="@color/text_primary"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
             </LinearLayout>
 
             <!-- Action Buttons -->
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnLockWhatsapp"
+                android:id="@+id/btnLockPayUpi"
                 android:layout_width="match_parent"
-                android:layout_height="52dp"
+                android:layout_height="54dp"
                 android:layout_marginTop="14dp"
-                android:backgroundTint="#128C7E"
-                android:text="WhatsApp Par Activate Karwayein"
+                android:backgroundTint="@color/primary"
+                android:text="Pay Now (UPI)"
                 android:textColor="@color/white"
                 android:textSize="15sp"
                 android:textStyle="bold" />
 
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnLockSubmitUtr"
-                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:id="@+id/btnLockWhatsapp"
                 android:layout_width="match_parent"
                 android:layout_height="48dp"
                 android:layout_marginTop="8dp"
-                android:text="Payment Kar Diya? Enter UTR / Ref No."
-                android:textColor="@color/accent"
-                app:strokeColor="@color/accent" />
+                android:backgroundTint="#128C7E"
+                android:text="WhatsApp Par Activate Karwayein"
+                android:textColor="@color/white"
+                android:textSize="14sp"
+                android:textStyle="bold" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -645,20 +634,10 @@
                     android:layout_height="52dp"
                     android:layout_marginTop="16dp"
                     android:backgroundTint="@color/primary"
-                    android:text="Login &amp; Verify Device"
+                    android:text="Login"
                     android:textColor="@color/white"
                     android:textSize="15sp"
                     android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tvLoginDeviceInfo"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:gravity="center"
-                    android:text="Device Lock Active • 1 ID = 1 Device"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11sp" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnLoginWhatsappHelp"

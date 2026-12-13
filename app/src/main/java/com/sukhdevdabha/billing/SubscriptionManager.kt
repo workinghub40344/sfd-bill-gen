@@ -45,20 +45,20 @@ data class LicenseState(
     val daysRemaining: Long,
     val whatsapp: String,
     val upiId: String,
-    val boundDeviceId: String,
-    val boundDeviceName: String,
-    val localDeviceId: String,
-    val localDeviceName: String,
-    val reason: String
+    val reason: String,
+    val forcedNotice: String = ""
 )
 
 object SubscriptionManager {
     private const val SUPABASE_BASE = "https://inqsqstjqvjzaavlbroc.supabase.co/rest/v1/feature_toggles"
     private val SUPABASE_KEY = BuildConfig.SUPABASE_KEY
     private const val DEFAULT_WHATSAPP = "8504866930"
+    const val DEFAULT_UPI_ID = "somecreative911674@axl"
 
     private const val PREFS_NAME = "sukhdev_lic_cache"
     private const val KEY_USER_ID = "saved_user_id"
+    private const val KEY_SESSION_TOKEN = "saved_session_token"
+    private const val KEY_PASS_SIG = "saved_pass_sig"
     private const val KEY_PAYLOAD = "payload"
     private const val KEY_SIG = "sig"
     private const val KEY_LAST_SEEN = "last_seen_date"
@@ -87,7 +87,7 @@ object SubscriptionManager {
     }
 
     @SuppressLint("HardwareIds")
-    fun getLocalDeviceId(context: Context): String {
+    private fun getLocalDeviceId(context: Context): String {
         val androidId = runCatching {
             Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
         }.getOrNull()
@@ -102,7 +102,7 @@ object SubscriptionManager {
         return generated
     }
 
-    fun getLocalDeviceName(): String {
+    private fun getLocalDeviceName(): String {
         val mfg = Build.MANUFACTURER.orEmpty().trim()
         val model = Build.MODEL.orEmpty().trim()
         val combined = if (model.startsWith(mfg, ignoreCase = true)) model else "$mfg $model".trim()
@@ -115,9 +115,10 @@ object SubscriptionManager {
     }
 
     fun logout(context: Context) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .remove(KEY_USER_ID)
+            .remove(KEY_SESSION_TOKEN)
+            .remove(KEY_PASS_SIG)
             .remove(KEY_PAYLOAD)
             .remove(KEY_SIG)
             .apply()
@@ -188,12 +189,45 @@ object SubscriptionManager {
                 throw IllegalStateException("Galat Password. Sahi Password dalein.")
             }
 
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_USER_ID, cleanId)
-                .apply()
+            val localDevId = getLocalDeviceId(context)
+            val localDevName = getLocalDeviceName()
+            var boundDevId = desc.optString("device_id", "").trim()
+            var history = desc.optString("device_history", "").trim()
 
-            processServerRow(context, cleanId, rowId, row, desc)
+            if (boundDevId.isBlank() || boundDevId == localDevId) {
+                val newToken = UUID.randomUUID().toString().take(8)
+                desc.put("device_id", localDevId)
+                desc.put("device_name", localDevName)
+                desc.put("session_token", newToken)
+                desc.put("app_version", BuildConfig.VERSION_NAME)
+                val tag = "$localDevName ($localDevId)"
+                if (!history.contains(localDevId)) {
+                    history = if (history.isBlank()) tag else "$history, $tag"
+                    desc.put("device_history", history)
+                }
+                patchDescription(rowId, desc)
+                boundDevId = localDevId
+
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                    .putString(KEY_USER_ID, cleanId)
+                    .putString(KEY_SESSION_TOKEN, newToken)
+                    .putString(KEY_PASS_SIG, sign(expectedPass))
+                    .apply()
+            } else {
+                val blockedTag = "$localDevName ($localDevId) [Blocked]"
+                if (!history.contains(localDevId)) {
+                    history = if (history.isBlank()) blockedTag else "$history, $blockedTag"
+                    desc.put("device_history", history)
+                    runCatching { patchDescription(rowId, desc) }
+                }
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                    .putString(KEY_USER_ID, cleanId)
+                    .putString(KEY_SESSION_TOKEN, "")
+                    .putString(KEY_PASS_SIG, sign(expectedPass))
+                    .apply()
+            }
+
+            buildAndCacheState(context, cleanId, row, desc, boundDevId)
         }
     }
 
@@ -201,92 +235,79 @@ object SubscriptionManager {
         return runCatching {
             val userId = getSavedUserId(context)
             if (userId.isBlank()) {
-                return@runCatching notLoggedInState(context)
+                return@runCatching notLoggedInState()
             }
             val rowId = "usr_$userId"
             val row = fetchRow(rowId) ?: run {
-                val blocked = JSONObject().apply {
-                    put("user_id", userId)
-                    put("shop_name", "SFD Bill Gen")
-                    put("is_enabled", false)
-                    put("status", "blocked")
-                    put("plan", "trial")
-                    put("active_price", 0)
-                    put("monthly_price", 99)
-                    put("quarterly_price", 269)
-                    put("yearly_price", 999)
-                    put("expiry_date", "")
-                    put("trial_days", 0)
-                    put("whatsapp", DEFAULT_WHATSAPP)
-                    put("upi_id", "")
-                    put("device_id", "")
-                    put("device_name", "")
-                }
-                saveCache(context, blocked)
-                return@runCatching evaluateCache(context, blocked, todayStr(), "")
+                logout(context)
+                return@runCatching notLoggedInState("Account update ya remove hua hai. Dobara login karein.")
             }
 
             val desc = runCatching { JSONObject(row.optString("description", "{}")) }
                 .getOrDefault(JSONObject())
-            processServerRow(context, userId, rowId, row, desc)
+
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val localDevId = getLocalDeviceId(context)
+            val localDevName = getLocalDeviceName()
+            val localToken = prefs.getString(KEY_SESSION_TOKEN, "") ?: ""
+            val localPassSig = prefs.getString(KEY_PASS_SIG, "") ?: ""
+
+            val boundDevId = desc.optString("device_id", "").trim()
+            val serverToken = desc.optString("session_token", "").trim()
+            val serverPass = desc.optString("password", "")
+
+            // If Admin reset/unbound device -> force logout immediately instead of re-claiming!
+            if (boundDevId.isBlank()) {
+                logout(context)
+                return@runCatching notLoggedInState("Admin ne aapka device reset kiya hai. Dobara login karein.")
+            }
+
+            // If Admin changed password -> force logout
+            if (localPassSig.isNotBlank() && serverPass.isNotBlank() && sign(serverPass) != localPassSig) {
+                logout(context)
+                return@runCatching notLoggedInState("Password badal diya gaya hai. Naye password se login karein.")
+            }
+
+            // If same device but session token was reset/rotated -> force logout
+            if (boundDevId == localDevId && serverToken.isNotBlank() && localToken.isNotBlank() && serverToken != localToken) {
+                logout(context)
+                return@runCatching notLoggedInState("Session expire ho gaya hai. Dobara login karein.")
+            }
+
+            var needsPatch = false
+            var history = desc.optString("device_history", "").trim()
+            if (boundDevId != localDevId) {
+                val blockedTag = "$localDevName ($localDevId) [Blocked]"
+                if (!history.contains(localDevId)) {
+                    history = if (history.isBlank()) blockedTag else "$history, $blockedTag"
+                    desc.put("device_history", history)
+                    needsPatch = true
+                }
+            } else {
+                if (desc.optString("device_name", "") != localDevName) {
+                    desc.put("device_name", localDevName)
+                    needsPatch = true
+                }
+                if (desc.optString("app_version", "") != BuildConfig.VERSION_NAME) {
+                    desc.put("app_version", BuildConfig.VERSION_NAME)
+                    needsPatch = true
+                }
+            }
+            if (needsPatch) {
+                runCatching { patchDescription(rowId, desc) }
+            }
+
+            buildAndCacheState(context, userId, row, desc, boundDevId)
         }
     }
 
-    fun submitUtr(context: Context, planName: String, amount: Int, utrNumber: String): Result<Unit> {
-        return runCatching {
-            val userId = getSavedUserId(context)
-            if (userId.isBlank()) throw IllegalStateException("Login required")
-            val rowId = "usr_$userId"
-            val row = fetchRow(rowId) ?: throw IllegalStateException("Account not found")
-            val desc = runCatching { JSONObject(row.optString("description", "{}")) }
-                .getOrDefault(JSONObject())
-            val note = "${planName.uppercase(Locale.US)} ₹$amount | UTR: ${utrNumber.trim()} | ${todayStr()}"
-            desc.put("utr_note", note)
-            patchDescription(rowId, desc)
-        }
-    }
-
-    private fun processServerRow(
+    private fun buildAndCacheState(
         context: Context,
         userId: String,
-        rowId: String,
         row: JSONObject,
-        desc: JSONObject
+        desc: JSONObject,
+        boundDevId: String
     ): LicenseState {
-        val localDevId = getLocalDeviceId(context)
-        val localDevName = getLocalDeviceName()
-
-        var boundDevId = desc.optString("device_id", "").trim()
-        var boundDevName = desc.optString("device_name", "").trim()
-        var history = desc.optString("device_history", "").trim()
-
-        var needsPatch = false
-        if (boundDevId.isBlank()) {
-            boundDevId = localDevId
-            boundDevName = localDevName
-            desc.put("device_id", boundDevId)
-            desc.put("device_name", boundDevName)
-            val tag = "$localDevName ($localDevId)"
-            history = if (history.isBlank()) tag else if (!history.contains(localDevId)) "$history, $tag" else history
-            desc.put("device_history", history)
-            needsPatch = true
-        } else if (boundDevId != localDevId) {
-            val blockedTag = "$localDevName ($localDevId) [Blocked]"
-            if (!history.contains(localDevId)) {
-                history = if (history.isBlank()) blockedTag else "$history, $blockedTag"
-                desc.put("device_history", history)
-                needsPatch = true
-            }
-        } else if (boundDevName != localDevName) {
-            boundDevName = localDevName
-            desc.put("device_name", localDevName)
-            needsPatch = true
-        }
-
-        if (needsPatch) {
-            runCatching { patchDescription(rowId, desc) }
-        }
-
         val isEnabled = row.optBoolean("is_enabled", true)
         val shopName = row.optString("name", "").ifBlank { desc.optString("shop_name", "SFD Bill Gen") }
         val rawStatus = desc.optString("status", "trial").lowercase(Locale.US)
@@ -310,7 +331,7 @@ object SubscriptionManager {
             desc.optString("expiry_date", "")
         }
         val whatsapp = desc.optString("whatsapp", DEFAULT_WHATSAPP).ifBlank { DEFAULT_WHATSAPP }
-        val upiId = desc.optString("upi_id", "").trim()
+        val upiId = desc.optString("upi_id", DEFAULT_UPI_ID).ifBlank { DEFAULT_UPI_ID }
 
         val cacheObj = JSONObject().apply {
             put("user_id", userId)
@@ -327,7 +348,6 @@ object SubscriptionManager {
             put("whatsapp", whatsapp)
             put("upi_id", upiId)
             put("device_id", boundDevId)
-            put("device_name", boundDevName)
         }
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -353,7 +373,7 @@ object SubscriptionManager {
     fun checkOfflineState(context: Context): LicenseState {
         val userId = getSavedUserId(context)
         if (userId.isBlank()) {
-            return notLoggedInState(context)
+            return notLoggedInState()
         }
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val payload = prefs.getString(KEY_PAYLOAD, null)
@@ -363,19 +383,17 @@ object SubscriptionManager {
 
         if (payload.isNullOrBlank() || sig != sign(payload)) {
             return buildBlockedState(
-                context = context,
                 lockReason = LockReason.SYNC_REQUIRED,
                 userId = userId,
-                reason = "Verification ke liye Internet ON karke Retry karein."
+                reason = "Verification ke liye Internet ON karke Refresh karein."
             )
         }
 
         val obj = runCatching { JSONObject(payload) }.getOrNull()
             ?: return buildBlockedState(
-                context = context,
                 lockReason = LockReason.SYNC_REQUIRED,
                 userId = userId,
-                reason = "License data corrupt hai. Internet ON karke Retry karein."
+                reason = "License data error. Internet ON karke Refresh karein."
             )
 
         val state = evaluateCache(context, obj, today, lastSeen)
@@ -403,11 +421,9 @@ object SubscriptionManager {
         val expiry = obj.optString("expiry_date", "")
         val trialDays = obj.optInt("trial_days", 7)
         val whatsapp = obj.optString("whatsapp", DEFAULT_WHATSAPP).ifBlank { DEFAULT_WHATSAPP }
-        val upiId = obj.optString("upi_id", "")
+        val upiId = obj.optString("upi_id", DEFAULT_UPI_ID).ifBlank { DEFAULT_UPI_ID }
         val boundDevId = obj.optString("device_id", "")
-        val boundDevName = obj.optString("device_name", "")
         val localDevId = getLocalDeviceId(context)
-        val localDevName = getLocalDeviceName()
         val daysLeft = calcDaysRemaining(today, expiry)
 
         fun makeState(allowed: Boolean, lockReason: LockReason, reasonText: String) = LicenseState(
@@ -427,19 +443,18 @@ object SubscriptionManager {
             daysRemaining = daysLeft,
             whatsapp = whatsapp,
             upiId = upiId,
-            boundDeviceId = boundDevId,
-            boundDeviceName = boundDevName,
-            localDeviceId = localDevId,
-            localDeviceName = localDevName,
             reason = reasonText
         )
 
-        if (boundDevId.isNotBlank() && boundDevId != localDevId) {
-            val activePhone = boundDevName.ifBlank { boundDevId.take(8) }
+        if (boundDevId.isBlank()) {
+            return notLoggedInState("Session reset ho gaya hai. Dobara login karein.")
+        }
+
+        if (boundDevId != localDevId) {
             return makeState(
                 false,
                 LockReason.DEVICE_MISMATCH,
-                "User ID '$userId' abhi dusre device ($activePhone) par active hai.\nEk subscription sirf 1 device par chalega. Admin se Device Reset karwayein."
+                "Yeh User ID pehle se kisi dusre phone par active hai.\nEk samay me sirf 1 phone par hi app chal sakta hai."
             )
         }
 
@@ -447,7 +462,7 @@ object SubscriptionManager {
             return makeState(
                 false,
                 LockReason.ADMIN_BLOCKED,
-                "Aapka app Admin dwara temporarily band (Pause) kiya gaya hai.\nChalu karwane ke liye Admin se WhatsApp par contact karein."
+                "Aapka app Admin dwara band (Pause) kiya gaya hai.\nChalu karwane ke liye Pay Now ya WhatsApp par sampark karein."
             )
         }
 
@@ -455,7 +470,7 @@ object SubscriptionManager {
             return makeState(
                 false,
                 LockReason.DATE_TAMPERED,
-                "Phone ki date piche ki gayi hai ($today < $lastSeen).\nSahi date set karke Internet ON karein aur Retry dabayein."
+                "Phone ki date piche ki gayi hai ($today < $lastSeen).\nSahi date set karke Internet ON karein aur Refresh dabayein."
             )
         }
 
@@ -464,7 +479,7 @@ object SubscriptionManager {
                 return makeState(
                     false,
                     LockReason.TRIAL_EXPIRED,
-                    "Aapka Free Trial period ($expiry) samapt ho gaya hai.\nAage billing chalu rakhne ke liye niche diya gaya plan chunein."
+                    "Aapka Free Trial period ($expiry) samapt ho gaya hai.\nBilling jaari rakhne ke liye niche plan chunein aur Pay karein."
                 )
             }
             return makeState(
@@ -478,7 +493,7 @@ object SubscriptionManager {
             return makeState(
                 false,
                 LockReason.SUBSCRIPTION_EXPIRED,
-                "Aapka ${plan.replaceFirstChar { it.uppercase() }} plan (₹$activePrice) $expiry ko expire ho gaya hai.\nRenew karne ke liye plan chunein ya WhatsApp karein."
+                "Aapka ${plan.replaceFirstChar { it.uppercase() }} plan (₹$activePrice) $expiry ko expire ho gaya hai.\nRenew karne ke liye plan chunein aur Pay karein."
             )
         }
 
@@ -489,20 +504,20 @@ object SubscriptionManager {
         )
     }
 
-    private fun notLoggedInState(context: Context): LicenseState {
+    private fun notLoggedInState(forcedNotice: String = ""): LicenseState {
         return buildBlockedState(
-            context = context,
             lockReason = LockReason.NOT_LOGGED_IN,
             userId = "",
-            reason = "Login required"
+            reason = "Login required",
+            forcedNotice = forcedNotice
         )
     }
 
     private fun buildBlockedState(
-        context: Context,
         lockReason: LockReason,
         userId: String,
-        reason: String
+        reason: String,
+        forcedNotice: String = ""
     ) = LicenseState(
         isAllowed = false,
         lockReason = lockReason,
@@ -519,11 +534,8 @@ object SubscriptionManager {
         trialDays = 0,
         daysRemaining = 0,
         whatsapp = DEFAULT_WHATSAPP,
-        upiId = "",
-        boundDeviceId = "",
-        boundDeviceName = "",
-        localDeviceId = getLocalDeviceId(context),
-        localDeviceName = getLocalDeviceName(),
-        reason = reason
+        upiId = DEFAULT_UPI_ID,
+        reason = reason,
+        forcedNotice = forcedNotice
     )
 }
