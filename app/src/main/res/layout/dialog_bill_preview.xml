@@ -1,37 +1,60 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
+    android:background="@drawable/bg_card_elevated"
     android:orientation="vertical"
-    android:padding="16dp">
+    android:padding="18dp">
 
-    <TextView
-        android:layout_width="wrap_content"
+    <LinearLayout
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Bill Preview (80mm)"
-        android:textColor="@color/text_primary"
-        android:textSize="18sp"
-        android:textStyle="bold" />
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="🧾 Bill Preview (80mm)"
+            android:textColor="@color/text_primary"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="#E8F5E9"
+            android:paddingStart="10dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="4dp"
+            android:text="THERMAL"
+            android:textColor="#166534"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 
     <EditText
         android:id="@+id/etTableNote"
         android:layout_width="match_parent"
         android:layout_height="46dp"
-        android:layout_marginTop="10dp"
-        android:background="@drawable/bg_portion_box"
+        android:layout_marginTop="12dp"
+        android:background="@drawable/bg_input_modern"
         android:hint="Table No. / Parcel / Customer (Optional)"
         android:inputType="text"
         android:maxLines="1"
-        android:paddingStart="12dp"
-        android:paddingEnd="12dp"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
         android:textSize="14sp" />
 
     <ScrollView
         android:layout_width="match_parent"
-        android:layout_height="320dp"
+        android:layout_height="310dp"
         android:layout_marginTop="10dp"
-        android:background="@drawable/bg_portion_box"
-        android:padding="6dp">
+        android:background="@drawable/bg_input_modern"
+        android:padding="8dp">
 
         <ImageView
             android:id="@+id/ivReceiptPreview"
@@ -41,5 +64,38 @@
             android:contentDescription="Receipt preview"
             android:scaleType="fitCenter" />
     </ScrollView>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="14dp"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnBillPreviewClose"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_marginEnd="8dp"
+            android:layout_weight="0.85"
+            android:text="Close"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            app:cornerRadius="12dp"
+            app:strokeColor="@color/divider" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnBillPreviewPrint"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1.35"
+            android:backgroundTint="@color/primary"
+            android:text="🖨️ Print Bill"
+            android:textColor="@color/white"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            app:cornerRadius="12dp" />
+    </LinearLayout>
 
 </LinearLayout>

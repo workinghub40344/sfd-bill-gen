@@ -11,7 +11,10 @@ data class BillLogEntry(
     val billNo: Int,
     val time: String,
     val qty: Int,
-    val total: Int
+    val total: Int,
+    val preview: String = "",
+    val tableNote: String = "",
+    val items: List<CartEntry> = emptyList()
 )
 
 data class DailySalesSummary(
@@ -61,11 +64,33 @@ object SalesTracker {
         }
     }
 
-    fun recordSale(context: Context, billNo: Int, items: List<CartEntry>) {
+    fun recordSale(context: Context, billNo: Int, items: List<CartEntry>, tableNote: String = "") {
         ensureRollover(context)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val qty = items.sumOf { it.quantity }
         val total = items.sumOf { it.unitPrice * it.quantity }
+
+        val previewStr = items.take(3).joinToString(", ") { e ->
+            val pTag = when (e.portion) {
+                PortionType.HALF -> " (H)"
+                PortionType.FULL -> " (F)"
+                PortionType.SINGLE -> ""
+            }
+            "${e.quantity}x ${e.item.nameEn.ifBlank { e.item.nameHi }}$pTag"
+        } + if (items.size > 3) " +${items.size - 3} more" else ""
+
+        val itemsArr = JSONArray()
+        for (e in items) {
+            itemsArr.put(JSONObject().apply {
+                put("num", e.item.number)
+                put("hi", e.item.nameHi)
+                put("en", e.item.nameEn)
+                put("cat", e.item.category.name)
+                put("portion", e.portion.name)
+                put("price", e.unitPrice)
+                put("qty", e.quantity)
+            })
+        }
 
         val logsArr = runCatching { JSONArray(prefs.getString(KEY_LOGS, "[]")) }.getOrDefault(JSONArray())
         logsArr.put(JSONObject().apply {
@@ -73,7 +98,11 @@ object SalesTracker {
             put("time", nowTime())
             put("qty", qty)
             put("total", total)
+            put("preview", previewStr)
+            put("note", tableNote)
+            put("items", itemsArr)
         })
+
         // Keep up to last 100 entries for fast UI
         val trimmed = JSONArray()
         val start = (logsArr.length() - 100).coerceAtLeast(0)
@@ -97,12 +126,41 @@ object SalesTracker {
         val logs = mutableListOf<BillLogEntry>()
         for (i in 0 until logsArr.length()) {
             val o = logsArr.getJSONObject(i)
+            val parsedItems = mutableListOf<CartEntry>()
+            val iArr = o.optJSONArray("items")
+            if (iArr != null) {
+                for (j in 0 until iArr.length()) {
+                    val io = iArr.getJSONObject(j)
+                    val cat = runCatching { MenuCategory.valueOf(io.optString("cat", "SABJIYAN")) }
+                        .getOrDefault(MenuCategory.SABJIYAN)
+                    val portion = runCatching { PortionType.valueOf(io.optString("portion", "SINGLE")) }
+                        .getOrDefault(PortionType.SINGLE)
+                    val menuItem = MenuItem(
+                        number = io.optInt("num", 0),
+                        nameHi = io.optString("hi", ""),
+                        nameEn = io.optString("en", ""),
+                        category = cat,
+                        singlePrice = io.optInt("price", 0)
+                    )
+                    parsedItems.add(
+                        CartEntry(
+                            item = menuItem,
+                            portion = portion,
+                            unitPrice = io.optInt("price", 0),
+                            quantity = io.optInt("qty", 1)
+                        )
+                    )
+                }
+            }
             logs.add(
                 BillLogEntry(
                     billNo = o.optInt("bill", 0),
                     time = o.optString("time", ""),
                     qty = o.optInt("qty", 0),
-                    total = o.optInt("total", 0)
+                    total = o.optInt("total", 0),
+                    preview = o.optString("preview", ""),
+                    tableNote = o.optString("note", ""),
+                    items = parsedItems
                 )
             )
         }
@@ -119,8 +177,7 @@ object SalesTracker {
     }
 
     fun resetToday(context: Context) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putString(KEY_DATE, todayDate())
             .putInt(KEY_BILLS, 0)
             .putInt(KEY_QTY, 0)

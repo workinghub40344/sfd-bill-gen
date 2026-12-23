@@ -9,6 +9,7 @@ import android.os.Build
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.FileProvider
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -19,11 +20,22 @@ import java.util.concurrent.Executors
 data class ReleaseInfo(
     val versionTag: String,
     val releaseNotes: String,
-    val apkDownloadUrl: String
+    val apkDownloadUrl: String,
+    val adminForced: Boolean = false
+)
+
+data class AdminReleaseGate(
+    val isEnabled: Boolean,
+    val versionTag: String,
+    val notes: String,
+    val forceUpdate: Boolean,
+    val customApkUrl: String
 )
 
 object AppUpdater {
     private const val LATEST_RELEASE_API = "https://api.github.com/repos/workinghub40344/sfd-bill-gen/releases/latest"
+    private const val SUPABASE_GATE_URL =
+        "https://inqsqstjqvjzaavlbroc.supabase.co/rest/v1/feature_toggles?id=eq.cfg_app_release&select=*"
     private const val PREFS_NAME = "sfd_updater_prefs"
     private const val KEY_SEEN_VERSION = "seen_version"
     private const val KEY_DISMISS_COUNT = "dismiss_count"
@@ -34,11 +46,67 @@ object AppUpdater {
     fun checkForUpdateOnLaunch(activity: Activity) {
         if (promptedThisSession) return
         promptedThisSession = true
+        runUpdateCheck(activity, manualTrigger = false)
+    }
 
+    fun checkForUpdateManual(activity: Activity) {
+        Toast.makeText(activity, "Update check ho raha hai...", Toast.LENGTH_SHORT).show()
+        runUpdateCheck(activity, manualTrigger = true)
+    }
+
+    private fun runUpdateCheck(activity: Activity, manualTrigger: Boolean) {
         executor.execute {
-            val release = fetchLatestRelease() ?: return@execute
             val currentVersion = getCurrentVersionName(activity)
-            if (!isNewerVersion(release.versionTag, currentVersion)) return@execute
+            val gate = fetchAdminReleaseGate()
+
+            // Respect Admin "Update Release" toggle!
+            if (gate == null || !gate.isEnabled) {
+                if (manualTrigger) {
+                    activity.runOnUiThread {
+                        if (!activity.isFinishing && !activity.isDestroyed) {
+                            Toast.makeText(
+                                activity,
+                                "Aap latest version (v$currentVersion) chala rahe hain.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+                return@execute
+            }
+
+            // Try custom APK URL if admin specified one, else fetch latest APK asset from GitHub Releases
+            val ghRelease = fetchLatestGithubRelease()
+            val targetTag = when {
+                ghRelease != null && isNewerVersion(ghRelease.versionTag, gate.versionTag) -> ghRelease.versionTag
+                gate.versionTag.isNotBlank() -> gate.versionTag
+                ghRelease != null -> ghRelease.versionTag
+                else -> ""
+            }
+            val apkUrl = gate.customApkUrl.ifBlank { ghRelease?.apkDownloadUrl.orEmpty() }
+
+            if (targetTag.isBlank() || apkUrl.isBlank() || !isNewerVersion(targetTag, currentVersion)) {
+                if (manualTrigger) {
+                    activity.runOnUiThread {
+                        if (!activity.isFinishing && !activity.isDestroyed) {
+                            Toast.makeText(
+                                activity,
+                                "Aap already latest version (v$currentVersion) par hain!",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+                return@execute
+            }
+
+            val combinedNotes = gate.notes.ifBlank { ghRelease?.releaseNotes.orEmpty() }
+            val release = ReleaseInfo(
+                versionTag = targetTag,
+                releaseNotes = combinedNotes,
+                apkDownloadUrl = apkUrl,
+                adminForced = gate.forceUpdate
+            )
 
             val prefs = activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val prevTag = prefs.getString(KEY_SEEN_VERSION, "") ?: ""
@@ -51,13 +119,44 @@ object AppUpdater {
                     .apply()
             }
 
-            val isForced = dismissCount >= 2
+            val isForced = release.adminForced || dismissCount >= 2
 
             activity.runOnUiThread {
                 if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                 showUpdateDialog(activity, release, isForced, dismissCount)
             }
         }
+    }
+
+    private fun fetchAdminReleaseGate(): AdminReleaseGate? {
+        return runCatching {
+            val conn = (URL(SUPABASE_GATE_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6000
+                readTimeout = 6000
+                setRequestProperty("apikey", BuildConfig.SUPABASE_KEY)
+                setRequestProperty("Accept", "application/json")
+            }
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return null
+            }
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+            val arr = JSONArray(body)
+            if (arr.length() == 0) return null
+            val row = arr.getJSONObject(0)
+            val enabled = row.optBoolean("is_enabled", false)
+            val desc = runCatching { JSONObject(row.optString("description", "{}")) }
+                .getOrDefault(JSONObject())
+            AdminReleaseGate(
+                isEnabled = enabled,
+                versionTag = desc.optString("version", "").removePrefix("v").trim(),
+                notes = desc.optString("notes", "").trim(),
+                forceUpdate = desc.optBoolean("force_update", false),
+                customApkUrl = desc.optString("apk_url", "").trim()
+            )
+        }.getOrNull()
     }
 
     private fun showUpdateDialog(
@@ -69,41 +168,38 @@ object AppUpdater {
         val title = if (isForced) {
             "Update Required (v${release.versionTag})"
         } else {
-            "Update Available (v${release.versionTag})"
+            "Naya Update Aaya Hai! (v${release.versionTag})"
         }
         val notes = release.releaseNotes.trim().ifBlank {
             "Naya update available hai. Behtar speed aur naye features ke liye update karein."
         }
         val msg = if (isForced) {
-            "$notes\n\nAapne pehle 2 baar update skip kiya hai. Ab aage badhne ke liye update karna zaroori hai."
+            "$notes\n\nAb aage badhne ke liye yeh update install karna zaroori hai."
         } else {
             notes
         }
 
-        val builder = AlertDialog.Builder(activity)
-            .setTitle(title)
-            .setMessage(msg)
-            .setCancelable(!isForced)
-            .setPositiveButton("Update Now") { _, _ ->
-                downloadAndInstall(activity, release.apkDownloadUrl, isForced)
-            }
-
-        if (!isForced) {
-            builder.setNegativeButton("Later") { _, _ ->
-                activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putInt(KEY_DISMISS_COUNT, currentDismissCount + 1)
-                    .apply()
-            }
-            builder.setOnCancelListener {
-                activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putInt(KEY_DISMISS_COUNT, currentDismissCount + 1)
-                    .apply()
-            }
+        val recordDismiss = {
+            activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putInt(KEY_DISMISS_COUNT, currentDismissCount + 1)
+                .apply()
         }
 
-        builder.show()
+        UiDialogs.showActionDialog(
+            activity = activity,
+            icon = if (isForced) "🚨" else "🚀",
+            title = title,
+            message = msg,
+            primaryText = "⬇️ Update Now",
+            primaryColor = android.graphics.Color.parseColor("#1B5E20"),
+            cancelText = if (isForced) null else "Later",
+            cancelable = !isForced,
+            onCancel = if (isForced) null else recordDismiss,
+            onPrimary = {
+                downloadAndInstall(activity, release.apkDownloadUrl, isForced)
+            }
+        )
     }
 
     @Suppress("DEPRECATION")
@@ -177,7 +273,7 @@ object AppUpdater {
         activity.startActivity(intent)
     }
 
-    private fun fetchLatestRelease(): ReleaseInfo? {
+    private fun fetchLatestGithubRelease(): ReleaseInfo? {
         return runCatching {
             val conn = (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -211,7 +307,7 @@ object AppUpdater {
         }.getOrNull()
     }
 
-    private fun getCurrentVersionName(context: Context): String {
+    fun getCurrentVersionName(context: Context): String {
         return runCatching {
             val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 context.packageManager.getPackageInfo(

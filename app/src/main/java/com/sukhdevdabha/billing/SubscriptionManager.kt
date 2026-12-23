@@ -49,6 +49,7 @@ data class LicenseState(
     val broadcastMessage: String,
     val maxOfflineDays: Int,
     val reason: String,
+    val unlockedThemes: String = "classic",
     val forcedNotice: String = ""
 )
 
@@ -358,6 +359,7 @@ object SubscriptionManager {
         val whatsapp = desc.optString("whatsapp", DEFAULT_WHATSAPP).ifBlank { DEFAULT_WHATSAPP }
         val upiId = desc.optString("upi_id", DEFAULT_UPI_ID).ifBlank { DEFAULT_UPI_ID }
         val maxOfflineDays = desc.optInt("max_offline_days", DEFAULT_MAX_OFFLINE_DAYS).coerceAtLeast(1)
+        val unlockedThemes = desc.optString("unlocked_themes", "classic").ifBlank { "classic" }
 
         val cacheObj = JSONObject().apply {
             put("user_id", userId)
@@ -376,6 +378,7 @@ object SubscriptionManager {
             put("device_id", boundDevId)
             put("broadcast_message", broadcastMsg)
             put("max_offline_days", maxOfflineDays)
+            put("unlocked_themes", unlockedThemes)
         }
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -456,6 +459,7 @@ object SubscriptionManager {
         val boundDevId = obj.optString("device_id", "")
         val broadcastMsg = obj.optString("broadcast_message", "")
         val maxOfflineDays = obj.optInt("max_offline_days", DEFAULT_MAX_OFFLINE_DAYS).coerceAtLeast(1)
+        val unlockedThemes = obj.optString("unlocked_themes", "classic").ifBlank { "classic" }
         val localDevId = getLocalDeviceId(context)
         val daysLeft = calcDaysRemaining(today, expiry)
 
@@ -478,7 +482,8 @@ object SubscriptionManager {
             upiId = upiId,
             broadcastMessage = broadcastMsg,
             maxOfflineDays = maxOfflineDays,
-            reason = reasonText
+            reason = reasonText,
+            unlockedThemes = unlockedThemes
         )
 
         if (boundDevId.isBlank()) {

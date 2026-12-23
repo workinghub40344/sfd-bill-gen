@@ -8,18 +8,22 @@ import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
-import android.text.InputType
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
 import android.widget.ArrayAdapter
-import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -32,8 +36,15 @@ import com.google.android.material.tabs.TabLayout
 import com.sukhdevdabha.billing.databinding.ActivityMainBinding
 import com.sukhdevdabha.billing.databinding.DialogAddEditItemBinding
 import com.sukhdevdabha.billing.databinding.DialogBillPreviewBinding
-import com.sukhdevdabha.billing.databinding.DialogSettingsBinding
 import java.util.concurrent.Executors
+
+enum class MainTab {
+    BILL,
+    SUMMARY,
+    BLUETOOTH,
+    THEMES,
+    PROFILE
+}
 
 class MainActivity : AppCompatActivity() {
 
@@ -52,15 +63,38 @@ class MainActivity : AppCompatActivity() {
     private lateinit var menuAdapter: MenuAdapter
     private var selectedPlanName: String = "monthly"
     private var viewingPlansManually: Boolean = false
+    private var activeTab: MainTab = MainTab.BILL
+    private var currentTheme: AppThemeSpec = ThemeManager.THEMES.first()
+    private var selectedProfileLang: PrintLangMode = PrintLangMode.HINDI_AND_ENGLISH
+    private val previewHandler = Handler(Looper.getMainLooper())
+    private val previewTickRunnable = object : Runnable {
+        override fun run() {
+            val rem = ThemeManager.getPreviewRemainingSec()
+            if (rem > 0) {
+                updatePreviewBanner(rem)
+                previewHandler.postDelayed(this, 1000L)
+            } else {
+                stopThemePreview(showEndedToast = true)
+            }
+        }
+    }
 
     private val btPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
         val allGranted = grants.values.all { it }
         if (allGranted) {
-            showBluetoothPrinterPicker()
+            if (activeTab == MainTab.BLUETOOTH) {
+                renderBluetoothTab()
+            } else {
+                showBluetoothPrinterPicker()
+            }
         } else {
-            Toast.makeText(this, "Bluetooth permission zaroori hai printer connect karne ke liye", Toast.LENGTH_LONG).show()
+            Toast.makeText(
+                this,
+                "Bluetooth permission zaroori hai printer connect karne ke liye",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -83,16 +117,781 @@ class MainActivity : AppCompatActivity() {
         setupRecycler()
         setupSearch()
         setupBottomBar()
+        setupBottomNavigation()
+        setupTabActions()
         setupLockOverlay()
 
         applyFilters()
         updateCartBar()
+        applyActiveTheme(SubscriptionManager.checkOfflineState(this))
+        switchTab(MainTab.BILL)
         AppUpdater.checkForUpdateOnLaunch(this)
     }
 
     override fun onResume() {
         super.onResume()
+        if (ThemeManager.getPreviewRemainingSec() > 0) {
+            previewHandler.removeCallbacks(previewTickRunnable)
+            previewHandler.post(previewTickRunnable)
+        } else if (binding.themePreviewBanner.visibility == View.VISIBLE) {
+            stopThemePreview(showEndedToast = false)
+        }
         checkSubscription()
+    }
+
+    override fun onDestroy() {
+        previewHandler.removeCallbacks(previewTickRunnable)
+        super.onDestroy()
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun roundedBg(fillHex: String, strokeHex: String? = null, radiusDp: Int = 12): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(Color.parseColor(fillHex))
+            cornerRadius = dp(radiusDp).toFloat()
+            if (strokeHex != null) setStroke(dp(1), Color.parseColor(strokeHex))
+        }
+    }
+
+    // --- 5-TAB NAVIGATION ---
+
+    private fun setupBottomNavigation() {
+        binding.navBill.setOnClickListener { switchTab(MainTab.BILL) }
+        binding.navSummary.setOnClickListener { switchTab(MainTab.SUMMARY) }
+        binding.navBluetooth.setOnClickListener { switchTab(MainTab.BLUETOOTH) }
+        binding.navThemes.setOnClickListener { switchTab(MainTab.THEMES) }
+        binding.navProfile.setOnClickListener { switchTab(MainTab.PROFILE) }
+    }
+
+    private fun switchTab(tab: MainTab) {
+        activeTab = tab
+        binding.tabViewBilling.visibility = if (tab == MainTab.BILL) View.VISIBLE else View.GONE
+        binding.tabViewSummary.visibility = if (tab == MainTab.SUMMARY) View.VISIBLE else View.GONE
+        binding.tabViewBluetooth.visibility = if (tab == MainTab.BLUETOOTH) View.VISIBLE else View.GONE
+        binding.tabViewThemes.visibility = if (tab == MainTab.THEMES) View.VISIBLE else View.GONE
+        binding.tabViewProfile.visibility = if (tab == MainTab.PROFILE) View.VISIBLE else View.GONE
+
+        binding.searchBoxContainer.visibility = if (tab == MainTab.BILL) View.VISIBLE else View.GONE
+        updateCartBar()
+        updateNavHighlights()
+
+        when (tab) {
+            MainTab.BILL -> Unit
+            MainTab.SUMMARY -> renderSummaryTab()
+            MainTab.BLUETOOTH -> renderBluetoothTab()
+            MainTab.THEMES -> renderThemesTab()
+            MainTab.PROFILE -> renderProfileTab(SubscriptionManager.checkOfflineState(this))
+        }
+    }
+
+    private fun updateNavHighlights() {
+        val activeColor = currentTheme.primaryColor
+        val inactiveColor = Color.parseColor("#64748B")
+        val pairs = listOf(
+            Triple(MainTab.BILL, binding.navBill, binding.tvNavBillLabel),
+            Triple(MainTab.SUMMARY, binding.navSummary, binding.tvNavSummaryLabel),
+            Triple(MainTab.BLUETOOTH, binding.navBluetooth, binding.tvNavBtLabel),
+            Triple(MainTab.THEMES, binding.navThemes, binding.tvNavThemesLabel),
+            Triple(MainTab.PROFILE, binding.navProfile, binding.tvNavProfileLabel)
+        )
+        for ((tab, container, label) in pairs) {
+            val isSel = tab == activeTab
+            label.setTextColor(if (isSel) activeColor else inactiveColor)
+            label.setTypeface(null, if (isSel) Typeface.BOLD else Typeface.NORMAL)
+            container.setBackgroundColor(if (isSel) currentTheme.primaryLightColor else Color.WHITE)
+        }
+    }
+
+    private fun applyActiveTheme(state: LicenseState) {
+        currentTheme = ThemeManager.getActiveTheme(this, state.unlockedThemes)
+        window.statusBarColor = currentTheme.primaryDarkColor
+        binding.rootMainLayout.setBackgroundColor(currentTheme.surfaceBgColor)
+        binding.topHeaderBar.setBackgroundColor(currentTheme.primaryColor)
+        binding.tabCategories.setSelectedTabIndicatorColor(currentTheme.primaryColor)
+        binding.tabCategories.setTabTextColors(Color.parseColor("#5F6368"), currentTheme.primaryColor)
+
+        val primaryTint = ColorStateList.valueOf(currentTheme.primaryColor)
+        binding.btnPrintBill.backgroundTintList = primaryTint
+        binding.btnPrintDayReport.backgroundTintList = primaryTint
+        binding.btnBtTestPrint.backgroundTintList = primaryTint
+        binding.btnProfUpgrade.backgroundTintList = primaryTint
+        binding.btnProfSaveSettings.backgroundTintList = primaryTint
+        binding.btnLockPayUpi.backgroundTintList = primaryTint
+        binding.btnLoginSubmit.backgroundTintList = primaryTint
+        if (::settings.isInitialized) refreshProfileLangPills()
+        updateNavHighlights()
+    }
+
+    private fun startThemePreview(spec: AppThemeSpec) {
+        ThemeManager.startPreview(spec.id, 30)
+        applyActiveTheme(SubscriptionManager.checkOfflineState(this))
+        if (activeTab == MainTab.THEMES) renderThemesTab()
+        previewHandler.removeCallbacks(previewTickRunnable)
+        previewHandler.post(previewTickRunnable)
+        Toast.makeText(
+            this,
+            "👁️ '${spec.name}' 30 sec ke liye preview ON hai — saare tabs check karein!",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun stopThemePreview(showEndedToast: Boolean) {
+        previewHandler.removeCallbacks(previewTickRunnable)
+        ThemeManager.stopPreview()
+        binding.themePreviewBanner.visibility = View.GONE
+        applyActiveTheme(SubscriptionManager.checkOfflineState(this))
+        if (activeTab == MainTab.THEMES) renderThemesTab()
+        if (showEndedToast) {
+            Toast.makeText(
+                this,
+                "30s theme preview khatam ho gaya. Pasand aaye toh Themes me Unlock karein!",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun updatePreviewBanner(remainingSec: Int) {
+        val spec = ThemeManager.getActivePreviewTheme()
+        if (spec == null || remainingSec <= 0) {
+            binding.themePreviewBanner.visibility = View.GONE
+            return
+        }
+        binding.themePreviewBanner.visibility = View.VISIBLE
+        binding.tvPreviewBannerText.text = "👁️ Preview: ${spec.name} (${remainingSec}s)"
+        binding.btnPreviewUnlockNow.text = "Unlock ₹${spec.price}"
+    }
+
+    private fun refreshProfileLangPills() {
+        val activeColor = currentTheme.primaryColor
+        val mutedColor = Color.parseColor("#475569")
+        val items = listOf(
+            PrintLangMode.HINDI_AND_ENGLISH to binding.tvProfLangBoth,
+            PrintLangMode.HINDI_ONLY to binding.tvProfLangHindi,
+            PrintLangMode.ENGLISH_ONLY to binding.tvProfLangEnglish
+        )
+        for ((mode, tv) in items) {
+            val isSel = mode == selectedProfileLang
+            tv.setTextColor(if (isSel) Color.WHITE else mutedColor)
+            tv.background = if (isSel) {
+                GradientDrawable().apply {
+                    setColor(activeColor)
+                    cornerRadius = dp(9).toFloat()
+                }
+            } else {
+                null
+            }
+        }
+    }
+
+    private fun setupTabActions() {
+        binding.btnPreviewStop.setOnClickListener {
+            stopThemePreview(showEndedToast = false)
+        }
+        binding.btnPreviewUnlockNow.setOnClickListener {
+            val spec = ThemeManager.getActivePreviewTheme() ?: return@setOnClickListener
+            showUnlockThemeDialog(spec, SubscriptionManager.checkOfflineState(this))
+        }
+
+        // Summary Tab
+        binding.btnPrintDayReport.setOnClickListener {
+            val summary = SalesTracker.getSummary(this)
+            val bmp = EscPosPrinter.renderDayReportBitmap(settings, summary)
+            executePrint(bmp) {}
+        }
+        binding.btnResetTodaySales.setOnClickListener {
+            UiDialogs.showActionDialog(
+                activity = this,
+                icon = "🗑️",
+                title = "Reset Today Sales?",
+                message = "Kya aap aaj ka sale counter 0 par reset karna chahte hain?",
+                primaryText = "Reset Counter",
+                primaryColor = Color.parseColor("#DC2626"),
+                cancelText = "Cancel"
+            ) {
+                SalesTracker.resetToday(this)
+                renderSummaryTab()
+                Toast.makeText(this, "Today sales reset", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        // Bluetooth Tab
+        binding.btnBtTestPrint.setOnClickListener {
+            val sampleItem = allMenuItems.firstOrNull()
+                ?: MenuItem(1, "तन्दूरी रोटी", "Tandoori Roti", MenuCategory.ROTI, singlePrice = 8)
+            val sampleCart = listOf(CartEntry(sampleItem, PortionType.SINGLE, sampleItem.singlePrice ?: 100, 1))
+            val bmp = EscPosPrinter.renderReceiptBitmap(settings, sampleCart, 0, "TEST PRINT")
+            executePrint(bmp) {}
+        }
+        binding.btnBtRefreshList.setOnClickListener {
+            if (!hasBtPermissions()) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    btPermissionLauncher.launch(
+                        arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN)
+                    )
+                }
+            } else {
+                renderBluetoothTab()
+                Toast.makeText(this, "Bluetooth list refreshed", Toast.LENGTH_SHORT).show()
+            }
+        }
+        binding.btnBtOpenSettings.setOnClickListener {
+            startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
+        }
+
+        // Themes Tab
+        binding.btnThemesRefresh.setOnClickListener {
+            Toast.makeText(this, "Theme unlocks sync ho rahe hain...", Toast.LENGTH_SHORT).show()
+            syncSubscriptionInBackground()
+        }
+
+        // Profile Tab Language Pills & Actions
+        binding.tvProfLangBoth.setOnClickListener {
+            selectedProfileLang = PrintLangMode.HINDI_AND_ENGLISH
+            refreshProfileLangPills()
+        }
+        binding.tvProfLangHindi.setOnClickListener {
+            selectedProfileLang = PrintLangMode.HINDI_ONLY
+            refreshProfileLangPills()
+        }
+        binding.tvProfLangEnglish.setOnClickListener {
+            selectedProfileLang = PrintLangMode.ENGLISH_ONLY
+            refreshProfileLangPills()
+        }
+        binding.btnProfUpgrade.setOnClickListener {
+            viewingPlansManually = true
+            applyLicenseUi(SubscriptionManager.checkOfflineState(this))
+        }
+        binding.btnProfRefresh.setOnClickListener {
+            Toast.makeText(this, "Account status refresh ho raha hai...", Toast.LENGTH_SHORT).show()
+            syncSubscriptionInBackground()
+        }
+        binding.btnProfLogout.setOnClickListener {
+            UiDialogs.showActionDialog(
+                activity = this,
+                icon = "🚪",
+                title = "Switch User / Logout?",
+                message = "Isse aap dusri User ID se login kar sakenge.",
+                primaryText = "Logout Now",
+                primaryColor = Color.parseColor("#DC2626"),
+                cancelText = "Cancel"
+            ) {
+                stopThemePreview(showEndedToast = false)
+                viewingPlansManually = false
+                SubscriptionManager.logout(this)
+                applyLicenseUi(SubscriptionManager.checkOfflineState(this))
+            }
+        }
+        binding.btnProfSaveSettings.setOnClickListener {
+            settings = settings.copy(
+                shopName = binding.etProfShopName.text.toString().ifBlank { "Sukhdev Dabha" },
+                address = binding.etProfShopAddress.text.toString(),
+                phone = binding.etProfShopPhone.text.toString(),
+                footerNote = binding.etProfFooterNote.text.toString(),
+                printLangMode = selectedProfileLang
+            )
+            MenuRepository.saveSettings(this, settings)
+            binding.tvShopTitle.text = settings.shopName
+            renderProfileTab(SubscriptionManager.checkOfflineState(this))
+            Toast.makeText(this, "Shop Settings Saved!", Toast.LENGTH_SHORT).show()
+        }
+        binding.btnProfCheckUpdate.setOnClickListener {
+            AppUpdater.checkForUpdateManual(this)
+        }
+        binding.btnProfResetMenu.setOnClickListener {
+            UiDialogs.showActionDialog(
+                activity = this,
+                icon = "⚠️",
+                title = "Reset Full Menu?",
+                message = "Kya aap saare 97 menu items default rates par reset karna chahte hain?",
+                primaryText = "Reset Menu",
+                primaryColor = Color.parseColor("#DC2626"),
+                cancelText = "Cancel"
+            ) {
+                allMenuItems = MenuRepository.resetMenuToDefault(this)
+                applyFilters()
+                Toast.makeText(this, "Menu reset ho gaya", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // --- SUMMARY TAB RENDER ---
+
+    private fun renderSummaryTab() {
+        val summary = SalesTracker.getSummary(this)
+        binding.tvSummaryDate.text = summary.date
+        binding.tvSummaryTotalAmt.text = "₹${summary.totalAmount}"
+        binding.tvSummaryBillsCount.text = summary.billsCount.toString()
+        binding.tvSummaryItemsCount.text = summary.itemsQty.toString()
+
+        if (summary.prevDate.isNotBlank()) {
+            binding.tvSummaryPrevDay.visibility = View.VISIBLE
+            binding.tvSummaryPrevDay.text =
+                "Kal (${summary.prevDate}): ${summary.prevBills} Bills  •  ₹${summary.prevAmount}"
+        } else {
+            binding.tvSummaryPrevDay.visibility = View.GONE
+        }
+
+        binding.llSummaryBillsList.removeAllViews()
+        if (summary.logs.isEmpty()) {
+            binding.llSummaryBillsList.addView(TextView(this).apply {
+                text = "Aaj abhi tak koi bill print nahi hua hai."
+                setTextColor(Color.parseColor("#64748B"))
+                textSize = 13f
+                gravity = Gravity.CENTER
+                background = roundedBg("#FFFFFF", "#E2E8F0", 12)
+                setPadding(dp(16), dp(24), dp(16), dp(24))
+            })
+            return
+        }
+
+        for (entry in summary.logs.asReversed()) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBg("#FFFFFF", "#E2E8F0", 12)
+                setPadding(dp(14), dp(12), dp(12), dp(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            }
+
+            val leftCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(8)
+                }
+            }
+            leftCol.addView(TextView(this).apply {
+                text = "Bill #${entry.billNo}  •  ${entry.time}"
+                setTextColor(Color.parseColor("#0F172A"))
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+            })
+            val detailText = buildString {
+                append("${entry.qty} items")
+                if (entry.preview.isNotBlank()) append(" — ${entry.preview}")
+                if (entry.tableNote.isNotBlank()) append(" [${entry.tableNote}]")
+            }
+            leftCol.addView(TextView(this).apply {
+                text = detailText
+                setTextColor(Color.parseColor("#64748B"))
+                textSize = 12f
+                setPadding(0, dp(2), 0, 0)
+            })
+            row.addView(leftCol)
+
+            val rightCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.END
+            }
+            rightCol.addView(TextView(this).apply {
+                text = "₹${entry.total}"
+                setTextColor(currentTheme.primaryColor)
+                textSize = 16f
+                setTypeface(null, Typeface.BOLD)
+            })
+            if (entry.items.isNotEmpty()) {
+                rightCol.addView(TextView(this).apply {
+                    text = "Reprint"
+                    setTextColor(currentTheme.primaryColor)
+                    textSize = 11f
+                    setTypeface(null, Typeface.BOLD)
+                    background = roundedBg(currentTheme.primaryLightHex, null, 8)
+                    setPadding(dp(10), dp(4), dp(10), dp(4))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(4) }
+                    setOnClickListener {
+                        showBillPreviewDialog(
+                            items = entry.items,
+                            billNumber = entry.billNo,
+                            tableNote = entry.tableNote,
+                            isReprint = true
+                        )
+                    }
+                })
+            }
+            row.addView(rightCol)
+            binding.llSummaryBillsList.addView(row)
+        }
+    }
+
+    // --- BLUETOOTH TAB RENDER ---
+
+    @SuppressLint("MissingPermission")
+    private fun renderBluetoothTab() {
+        val hasSaved = settings.savedPrinterAddress.isNotBlank()
+        if (hasSaved) {
+            binding.tvBtStatusTitle.text = "🟢 ${settings.savedPrinterName.ifBlank { "Thermal Printer" }}"
+            binding.tvBtStatusSub.text = "Saved Address: ${settings.savedPrinterAddress}\nPrinting ke liye ready hai."
+        } else {
+            binding.tvBtStatusTitle.text = "🔴 Koi Printer Select Nahi Hai"
+            binding.tvBtStatusSub.text = "Neeche list me se apna paired printer choose karein."
+        }
+
+        binding.llBtPairedList.removeAllViews()
+        if (!hasBtPermissions()) {
+            val permBtn = UiDialogs.makePillButton(
+                activity = this,
+                text = "Bluetooth Permission Allow Karein",
+                bgColor = currentTheme.primaryColor
+            ).apply {
+                setOnClickListener {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        btPermissionLauncher.launch(
+                            arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN)
+                        )
+                    }
+                }
+            }
+            binding.llBtPairedList.addView(permBtn)
+            return
+        }
+
+        val adapter = getBluetoothAdapter()
+        if (adapter == null) {
+            binding.llBtPairedList.addView(TextView(this).apply {
+                text = "Is phone me Bluetooth hardware nahi mila."
+                setTextColor(Color.parseColor("#B91C1C"))
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+            })
+            return
+        }
+
+        if (!adapter.isEnabled) {
+            val enableBtn = UiDialogs.makePillButton(
+                activity = this,
+                text = "Bluetooth ON Karein",
+                bgColor = currentTheme.accentColor
+            ).apply {
+                setOnClickListener {
+                    startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                }
+            }
+            binding.llBtPairedList.addView(enableBtn)
+            return
+        }
+
+        val paired = adapter.bondedDevices?.toList().orEmpty()
+        if (paired.isEmpty()) {
+            binding.llBtPairedList.addView(TextView(this).apply {
+                text = "Koi paired Bluetooth printer nahi mila. Upar 'Phone Bluetooth Settings Kholein' dabakar printer ko pair karein (PIN: 0000 ya 1234), phir Refresh karein."
+                setTextColor(Color.parseColor("#64748B"))
+                textSize = 13f
+                background = roundedBg("#FFFFFF", "#E2E8F0", 12)
+                setPadding(dp(14), dp(16), dp(14), dp(16))
+            })
+            return
+        }
+
+        for (dev in paired) {
+            val isSelected = dev.address == settings.savedPrinterAddress
+            val itemCard = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBg(
+                    if (isSelected) currentTheme.primaryLightHex else "#FFFFFF",
+                    if (isSelected) currentTheme.primaryHex else "#E2E8F0",
+                    12
+                )
+                setPadding(dp(14), dp(14), dp(14), dp(14))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+                setOnClickListener {
+                    settings = settings.copy(
+                        savedPrinterName = dev.name ?: "Thermal Printer",
+                        savedPrinterAddress = dev.address
+                    )
+                    MenuRepository.saveSettings(this@MainActivity, settings)
+                    updatePrinterStatusLabel()
+                    renderBluetoothTab()
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Selected: ${settings.savedPrinterName}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            col.addView(TextView(this).apply {
+                text = "🖨️ ${dev.name ?: "Bluetooth Device"}"
+                setTextColor(Color.parseColor("#0F172A"))
+                textSize = 15f
+                setTypeface(null, Typeface.BOLD)
+            })
+            col.addView(TextView(this).apply {
+                text = dev.address
+                setTextColor(Color.parseColor("#64748B"))
+                textSize = 12f
+            })
+            itemCard.addView(col)
+
+            itemCard.addView(TextView(this).apply {
+                text = if (isSelected) "SELECTED ✓" else "Select"
+                setTextColor(if (isSelected) currentTheme.primaryColor else Color.parseColor("#475569"))
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+            })
+            binding.llBtPairedList.addView(itemCard)
+        }
+    }
+
+    // --- THEMES TAB RENDER ---
+
+    private fun renderThemesTab() {
+        val state = SubscriptionManager.checkOfflineState(this)
+        val previewActive = ThemeManager.getActivePreviewTheme()
+        val previewRem = ThemeManager.getPreviewRemainingSec()
+        val savedActiveId = if (ThemeManager.isThemeUnlocked(ThemeManager.getSelectedThemeId(this), state.unlockedThemes)) {
+            ThemeManager.getSelectedThemeId(this)
+        } else {
+            "classic"
+        }
+        binding.llThemesList.removeAllViews()
+
+        for (spec in ThemeManager.THEMES) {
+            val isUnlocked = ThemeManager.isThemeUnlocked(spec.id, state.unlockedThemes)
+            val isPreviewingThis = previewActive?.id == spec.id && previewRem > 0
+            val isActive = (previewActive == null && spec.id == savedActiveId)
+
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = roundedBg(
+                    "#FFFFFF",
+                    when {
+                        isPreviewingThis -> spec.accentHex
+                        isActive -> spec.primaryHex
+                        else -> "#E2E8F0"
+                    },
+                    16
+                )
+                setPadding(dp(16), dp(16), dp(16), dp(16))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
+            }
+
+            // Color swatch strip
+            val swatchRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            fun swatchDot(hex: String) = View(this).apply {
+                background = roundedBg(hex, "#CBD5E1", 6)
+                layoutParams = LinearLayout.LayoutParams(dp(28), dp(20)).apply { rightMargin = dp(6) }
+            }
+            swatchRow.addView(swatchDot(spec.primaryHex))
+            swatchRow.addView(swatchDot(spec.accentHex))
+            swatchRow.addView(swatchDot(spec.surfaceBgHex))
+
+            val spacer = View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+            }
+            swatchRow.addView(spacer)
+
+            val pillText = when {
+                isPreviewingThis -> "👁️ PREVIEW (${previewRem}s)"
+                isActive -> "ACTIVE ✓"
+                spec.isFree -> "FREE"
+                isUnlocked -> "UNLOCKED ✓"
+                else -> "🔒 ₹${spec.price}"
+            }
+            val pillBg = when {
+                isPreviewingThis -> "#DBEAFE"
+                isActive || isUnlocked -> "#DCFCE7"
+                spec.isFree -> "#DBEAFE"
+                else -> "#FEF3C7"
+            }
+            val pillFg = when {
+                isPreviewingThis -> "#1D4ED8"
+                isActive || isUnlocked -> "#166534"
+                spec.isFree -> "#1D4ED8"
+                else -> "#92400E"
+            }
+            swatchRow.addView(TextView(this).apply {
+                text = pillText
+                setTextColor(Color.parseColor(pillFg))
+                textSize = 11f
+                setTypeface(null, Typeface.BOLD)
+                background = roundedBg(pillBg, null, 50)
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+            })
+            card.addView(swatchRow)
+
+            card.addView(TextView(this).apply {
+                text = spec.name
+                setTextColor(Color.parseColor("#0F172A"))
+                textSize = 16f
+                setTypeface(null, Typeface.BOLD)
+                setPadding(0, dp(10), 0, dp(2))
+            })
+            card.addView(TextView(this).apply {
+                text = spec.subtitle
+                setTextColor(Color.parseColor("#64748B"))
+                textSize = 12f
+                setPadding(0, 0, 0, dp(12))
+            })
+
+            if (isUnlocked) {
+                val btn = UiDialogs.makePillButton(
+                    activity = this,
+                    text = if (isActive) "Applied ✓" else "Apply Theme",
+                    bgColor = if (isActive) Color.parseColor("#DCFCE7") else spec.primaryColor,
+                    textColor = if (isActive) Color.parseColor("#166534") else Color.WHITE,
+                    heightDp = 46
+                ).apply {
+                    isEnabled = !isActive
+                    setOnClickListener {
+                        stopThemePreview(showEndedToast = false)
+                        ThemeManager.setSelectedThemeId(this@MainActivity, spec.id)
+                        applyActiveTheme(SubscriptionManager.checkOfflineState(this@MainActivity))
+                        renderThemesTab()
+                        Toast.makeText(this@MainActivity, "${spec.name} applied!", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                card.addView(btn)
+            } else {
+                // Two sleek pill buttons: Try 30s + Unlock Pay
+                val btnRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                }
+                val btnTry = UiDialogs.makePillButton(
+                    activity = this,
+                    text = if (isPreviewingThis) "⏹ Stop Preview" else "👁️ Try 30s",
+                    bgColor = if (isPreviewingThis) Color.parseColor("#FEE2E2") else spec.primaryLightColor,
+                    textColor = if (isPreviewingThis) Color.parseColor("#B91C1C") else spec.primaryColor,
+                    strokeColor = if (isPreviewingThis) Color.parseColor("#FCA5A5") else spec.primaryColor,
+                    heightDp = 46
+                ).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, dp(46), 0.95f).apply { marginEnd = dp(8) }
+                    setOnClickListener {
+                        if (isPreviewingThis) {
+                            stopThemePreview(showEndedToast = false)
+                        } else {
+                            startThemePreview(spec)
+                        }
+                    }
+                }
+                val btnUnlock = UiDialogs.makePillButton(
+                    activity = this,
+                    text = "🔒 Unlock ₹${spec.price}",
+                    bgColor = spec.accentColor,
+                    textColor = Color.WHITE,
+                    heightDp = 46
+                ).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, dp(46), 1.2f)
+                    setOnClickListener {
+                        showUnlockThemeDialog(spec, state)
+                    }
+                }
+                btnRow.addView(btnTry)
+                btnRow.addView(btnUnlock)
+                card.addView(btnRow)
+            }
+            binding.llThemesList.addView(card)
+        }
+    }
+
+    private fun showUnlockThemeDialog(spec: AppThemeSpec, state: LicenseState) {
+        UiDialogs.showActionDialog(
+            activity = this,
+            icon = "🎨",
+            title = spec.name,
+            message = "${spec.subtitle}\n\nIs premium theme ko lifetime unlock karne ka charge sirf ₹${spec.price} hai.\n\nPehle 'Try 30s' se check karein ya niche button se payment karke WhatsApp par batayein.",
+            primaryText = "💳 Pay Now ₹${spec.price}",
+            primaryColor = spec.primaryColor,
+            secondaryText = "💬 WhatsApp Admin",
+            secondaryColor = Color.parseColor("#128C7E"),
+            cancelText = "Close",
+            onSecondary = {
+                openWhatsApp(
+                    state.whatsapp,
+                    "Hello Admin, mujhe SFD Bill Gen me '${spec.name}' theme unlock karwana hai (₹${spec.price}).\nUser ID: ${state.userId}"
+                )
+            },
+            onPrimary = {
+                launchSilentUpiPay(
+                    upiId = state.upiId.ifBlank { SubscriptionManager.DEFAULT_UPI_ID },
+                    amount = spec.price,
+                    note = "SFD Theme ${spec.id} - ${state.userId}"
+                )
+            }
+        )
+    }
+
+    // --- PROFILE TAB RENDER ---
+
+    private fun renderProfileTab(state: LicenseState) {
+        val initials = settings.shopName.trim().split(" ")
+            .filter { it.isNotBlank() }
+            .take(2)
+            .joinToString("") { it.first().uppercaseChar().toString() }
+            .ifBlank { "SD" }
+        binding.tvProfAvatar.text = initials
+        binding.tvProfAvatar.setTextColor(currentTheme.primaryColor)
+
+        val isTrial = state.status.equals("trial", true) || state.plan.equals("trial", true)
+        if (isTrial) {
+            val dLeft = state.daysRemaining.coerceAtLeast(0)
+            binding.tvProfBadge.text = "⏳ TRIAL PERIOD • $dLeft DAYS LEFT"
+            binding.tvProfBadge.setTextColor(Color.parseColor("#B45309"))
+            binding.tvProfBadge.background = roundedBg("#FEF3C7", null, 50)
+            binding.tvProfPlanDetails.text =
+                "Plan: Free Trial (No payment yet)\nTrial Ends: ${state.expiryDate.ifBlank { "-" }}\nSupport WhatsApp: ${state.whatsapp}"
+        } else {
+            val allowed = state.isAllowed
+            binding.tvProfBadge.text = if (allowed) "● ACTIVE PAID PLAN" else "● EXPIRED / PAUSED"
+            binding.tvProfBadge.setTextColor(Color.parseColor(if (allowed) "#166534" else "#B91C1C"))
+            binding.tvProfBadge.background = roundedBg(if (allowed) "#DCFCE7" else "#FEE2E2", null, 50)
+            val planLabel = state.plan.replaceFirstChar { it.uppercase() }
+            binding.tvProfPlanDetails.text =
+                "Plan: $planLabel (₹${state.activePrice})\nValid Till: ${state.expiryDate.ifBlank { "-" }} (${state.daysRemaining.coerceAtLeast(0)} days left)\nSupport WhatsApp: ${state.whatsapp}"
+        }
+        binding.tvProfUserId.text = state.userId.ifBlank { "-" }
+
+        binding.etProfShopName.setText(settings.shopName)
+        binding.etProfShopAddress.setText(settings.address)
+        binding.etProfShopPhone.setText(settings.phone)
+        binding.etProfFooterNote.setText(settings.footerNote)
+        selectedProfileLang = settings.printLangMode
+        refreshProfileLangPills()
+
+        binding.tvProfAppVersion.text = "v${AppUpdater.getCurrentVersionName(this)}"
+    }
+
+    // --- LICENSE & LOCK / LOGIN OVERLAY ---
+
+    private fun launchSilentUpiPay(upiId: String, amount: Int, note: String) {
+        val cleanUpi = upiId.ifBlank { SubscriptionManager.DEFAULT_UPI_ID }
+        val upiUri = "upi://pay?pa=${android.net.Uri.encode(cleanUpi)}" +
+            "&pn=${android.net.Uri.encode("SFD Bill Gen")}" +
+            "&tn=${android.net.Uri.encode(note)}" +
+            "&am=$amount.00&cu=INR"
+        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(upiUri))
+        runCatching {
+            startActivity(intent)
+            Toast.makeText(
+                this,
+                "Payment ke baad WhatsApp par inform karein ya Refresh karein.",
+                Toast.LENGTH_LONG
+            ).show()
+        }.onFailure {
+            Toast.makeText(
+                this,
+                "Koi UPI app nahi mila. WhatsApp par sampark karein.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     private fun setupLockOverlay() {
@@ -144,16 +943,20 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnLockLogout.setOnClickListener {
-            AlertDialog.Builder(this)
-                .setTitle("Switch User / Logout?")
-                .setMessage("Kya aap dusri User ID se login karna chahte hain?")
-                .setPositiveButton("Logout") { _, _ ->
-                    viewingPlansManually = false
-                    SubscriptionManager.logout(this)
-                    applyLicenseUi(SubscriptionManager.checkOfflineState(this))
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+            UiDialogs.showActionDialog(
+                activity = this,
+                icon = "🚪",
+                title = "Switch User / Logout?",
+                message = "Kya aap dusri User ID se login karna chahte hain?",
+                primaryText = "Logout Now",
+                primaryColor = Color.parseColor("#DC2626"),
+                cancelText = "Cancel"
+            ) {
+                stopThemePreview(showEndedToast = false)
+                viewingPlansManually = false
+                SubscriptionManager.logout(this)
+                applyLicenseUi(SubscriptionManager.checkOfflineState(this))
+            }
         }
 
         binding.btnLockPayUpi.setOnClickListener {
@@ -163,27 +966,11 @@ class MainActivity : AppCompatActivity() {
                 "yearly" -> state.yearlyPrice
                 else -> state.monthlyPrice
             }
-            val upiId = state.upiId.ifBlank { SubscriptionManager.DEFAULT_UPI_ID }
-            val note = "SFD ${selectedPlanName.uppercase()} - ${state.userId}"
-            val upiUri = "upi://pay?pa=${android.net.Uri.encode(upiId)}" +
-                "&pn=${android.net.Uri.encode("SFD Bill Gen")}" +
-                "&tn=${android.net.Uri.encode(note)}" +
-                "&am=$chosenPrice.00&cu=INR"
-            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(upiUri))
-            runCatching {
-                startActivity(intent)
-                Toast.makeText(
-                    this,
-                    "Payment ke baad WhatsApp par inform karein ya Refresh karein.",
-                    Toast.LENGTH_LONG
-                ).show()
-            }.onFailure {
-                Toast.makeText(
-                    this,
-                    "Koi UPI app nahi mila. WhatsApp par sampark karein.",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
+            launchSilentUpiPay(
+                upiId = state.upiId.ifBlank { SubscriptionManager.DEFAULT_UPI_ID },
+                amount = chosenPrice,
+                note = "SFD ${selectedPlanName.uppercase()} - ${state.userId}"
+            )
         }
 
         binding.btnLockWhatsapp.setOnClickListener {
@@ -201,7 +988,6 @@ class MainActivity : AppCompatActivity() {
             openWhatsApp(state.whatsapp, msg)
         }
 
-        // Login overlay wiring
         binding.btnLoginSubmit.setOnClickListener {
             val uid = binding.etLoginUserId.text.toString().trim()
             val pwd = binding.etLoginPassword.text.toString().trim()
@@ -270,6 +1056,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyLicenseUi(state: LicenseState) {
+        applyActiveTheme(state)
         if (state.lockReason == LockReason.NOT_LOGGED_IN) {
             viewingPlansManually = false
             binding.loginOverlay.visibility = View.VISIBLE
@@ -281,6 +1068,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
         binding.loginOverlay.visibility = View.GONE
+
+        if (activeTab == MainTab.THEMES) renderThemesTab()
+        if (activeTab == MainTab.PROFILE) renderProfileTab(state)
 
         if (state.isAllowed && !viewingPlansManually) {
             binding.lockOverlay.visibility = View.GONE
@@ -415,16 +1205,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // --- HEADER & BILLING ---
+
     private fun setupHeader() {
         binding.tvShopTitle.text = settings.shopName.ifBlank { "Sukhdev Dabha" }
         updatePrinterStatusLabel()
-        updateDailySalesChip()
 
         binding.tvPrinterStatus.setOnClickListener {
-            ensureBtPermissionsAndPickPrinter()
-        }
-        binding.tvTodaySaleChip.setOnClickListener {
-            showDailyReportDialog()
+            switchTab(MainTab.BLUETOOTH)
         }
         binding.tvBroadcastBanner.setOnClickListener {
             it.visibility = View.GONE
@@ -432,9 +1220,6 @@ class MainActivity : AppCompatActivity() {
         binding.tvExpiryWarningBanner.setOnClickListener {
             viewingPlansManually = true
             applyLicenseUi(SubscriptionManager.checkOfflineState(this))
-        }
-        binding.btnSettings.setOnClickListener {
-            showSettingsDialog()
         }
         binding.btnAddItem.setOnClickListener {
             showAddOrEditItemDialog(null)
@@ -450,57 +1235,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun updatePrinterStatusLabel() {
         binding.tvPrinterStatus.text = if (settings.savedPrinterAddress.isNotBlank()) {
-            "Printer: ${settings.savedPrinterName.ifBlank { settings.savedPrinterAddress }}"
+            "🟢 Printer: ${settings.savedPrinterName.ifBlank { settings.savedPrinterAddress }}"
         } else {
-            "Printer: Select Bluetooth"
+            "🔴 Printer: Select Bluetooth"
         }
-    }
-
-    private fun updateDailySalesChip() {
-        val summary = SalesTracker.getSummary(this)
-        binding.tvTodaySaleChip.text = "📊 Aaj: ${summary.billsCount} • ₹${summary.totalAmount}"
-    }
-
-    private fun showDailyReportDialog() {
-        val summary = SalesTracker.getSummary(this)
-        val recentText = if (summary.logs.isEmpty()) {
-            "Aaj abhi tak koi bill print nahi hua hai."
-        } else {
-            summary.logs.asReversed().take(25).joinToString("\n") {
-                "Bill #${it.billNo}  •  ${it.time}  •  ${it.qty} items  •  ₹${it.total}"
-            }
-        }
-        val prevText = if (summary.prevDate.isNotBlank()) {
-            "\n\nKal (${summary.prevDate}): ${summary.prevBills} Bills • ₹${summary.prevAmount}"
-        } else ""
-
-        val msg = "Date: ${summary.date}\n" +
-            "Total Bills: ${summary.billsCount}\n" +
-            "Total Items: ${summary.itemsQty}\n" +
-            "Today Total Sale: ₹${summary.totalAmount}$prevText\n\n" +
-            "Recent Bills:\n$recentText"
-
-        AlertDialog.Builder(this)
-            .setTitle("📊 Aaj Ka Sale Report")
-            .setMessage(msg)
-            .setPositiveButton("Print Day Report") { _, _ ->
-                val bmp = EscPosPrinter.renderDayReportBitmap(settings, summary)
-                executePrint(bmp) {}
-            }
-            .setNeutralButton("Reset Today") { _, _ ->
-                AlertDialog.Builder(this)
-                    .setTitle("Reset Today Sales?")
-                    .setMessage("Kya aaj ka sale counter 0 par reset karein?")
-                    .setPositiveButton("Reset") { _, _ ->
-                        SalesTracker.resetToday(this)
-                        updateDailySalesChip()
-                        Toast.makeText(this, "Today sales reset", Toast.LENGTH_SHORT).show()
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
-            }
-            .setNegativeButton("Close", null)
-            .show()
     }
 
     private fun setupTabs() {
@@ -552,16 +1290,19 @@ class MainActivity : AppCompatActivity() {
     private fun setupBottomBar() {
         binding.btnClearCart.setOnClickListener {
             if (cart.isEmpty()) return@setOnClickListener
-            AlertDialog.Builder(this)
-                .setTitle("Clear Bill?")
-                .setMessage("Current bill ke saare items hata dein?")
-                .setPositiveButton("Clear") { _, _ ->
-                    cart.clear()
-                    menuAdapter.notifyDataSetChanged()
-                    updateCartBar()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+            UiDialogs.showActionDialog(
+                activity = this,
+                icon = "🧹",
+                title = "Clear Current Bill?",
+                message = "Current bill ke saare items hata dein?",
+                primaryText = "Clear Bill",
+                primaryColor = Color.parseColor("#DC2626"),
+                cancelText = "Cancel"
+            ) {
+                cart.clear()
+                menuAdapter.notifyDataSetChanged()
+                updateCartBar()
+            }
         }
 
         binding.btnPrintBill.setOnClickListener {
@@ -600,6 +1341,8 @@ class MainActivity : AppCompatActivity() {
         val totalAmt = cart.values.sumOf { it.lineTotal }
         binding.tvCartSummary.text = "$totalQty Items"
         binding.tvCartTotal.text = "₹$totalAmt"
+        binding.tvNavBillLabel.text = if (totalQty > 0) "Bill ($totalQty)" else "Bill"
+        binding.bottomBar.visibility = if (activeTab == MainTab.BILL && totalQty > 0) View.VISIBLE else View.GONE
     }
 
     private fun applyFilters() {
@@ -643,27 +1386,28 @@ class MainActivity : AppCompatActivity() {
             override fun afterTextChanged(s: Editable?) {}
         })
 
-        AlertDialog.Builder(this)
-            .setView(dBinding.root)
-            .setPositiveButton("Print Bill") { _, _ ->
-                val note = dBinding.etTableNote.text.toString()
-                val bmp = EscPosPrinter.renderReceiptBitmap(settings, items, billNumber, note)
-                executePrint(bmp) {
-                    if (!isReprint) {
-                        SalesTracker.recordSale(this, billNumber, items)
-                        updateDailySalesChip()
-                        lastPrintedItems = items.map { it.copy() }
-                        lastPrintedBillNo = MenuRepository.incrementBillNumber(this)
-                        lastPrintedNote = note
-                        settings = MenuRepository.loadSettings(this)
-                        cart.clear()
-                        menuAdapter.notifyDataSetChanged()
-                        updateCartBar()
-                    }
+        val previewDlg = UiDialogs.wrapModal(this, dBinding.root, true)
+        dBinding.btnBillPreviewPrint.backgroundTintList = ColorStateList.valueOf(currentTheme.primaryColor)
+        dBinding.btnBillPreviewClose.setOnClickListener { previewDlg.dismiss() }
+        dBinding.btnBillPreviewPrint.setOnClickListener {
+            val note = dBinding.etTableNote.text.toString()
+            val bmp = EscPosPrinter.renderReceiptBitmap(settings, items, billNumber, note)
+            previewDlg.dismiss()
+            executePrint(bmp) {
+                if (!isReprint) {
+                    SalesTracker.recordSale(this, billNumber, items, note)
+                    lastPrintedItems = items.map { it.copy() }
+                    lastPrintedBillNo = MenuRepository.incrementBillNumber(this)
+                    lastPrintedNote = note
+                    settings = MenuRepository.loadSettings(this)
+                    cart.clear()
+                    menuAdapter.notifyDataSetChanged()
+                    updateCartBar()
+                    if (activeTab == MainTab.SUMMARY) renderSummaryTab()
                 }
             }
-            .setNeutralButton("Close", null)
-            .show()
+        }
+        previewDlg.show()
     }
 
     private fun getBluetoothAdapter(): BluetoothAdapter? {
@@ -706,38 +1450,43 @@ class MainActivity : AppCompatActivity() {
 
         val paired: List<BluetoothDevice> = adapter.bondedDevices?.toList().orEmpty()
         if (paired.isEmpty()) {
-            AlertDialog.Builder(this)
-                .setTitle("Koi Paired Printer Nahi Mila")
-                .setMessage("Pehle phone ki Bluetooth Settings me jakar apne thermal printer ko pair karein (PIN aksar 0000 ya 1234 hota hai), phir yahan select karein.")
-                .setPositiveButton("Open Bluetooth Settings") { _, _ ->
-                    startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+            UiDialogs.showActionDialog(
+                activity = this,
+                icon = "🖨️",
+                title = "Koi Paired Printer Nahi Mila",
+                message = "Pehle phone ki Bluetooth Settings me jakar apne thermal printer ko pair karein (PIN aksar 0000 ya 1234 hota hai), phir yahan select karein.",
+                primaryText = "Open Bluetooth Settings",
+                primaryColor = currentTheme.primaryColor,
+                cancelText = "Cancel"
+            ) {
+                startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
+            }
             return
         }
 
-        val labels = paired.map { "${it.name ?: "Printer"}\n${it.address}" }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Bluetooth Printer Select Karein")
-            .setItems(labels) { _, which ->
-                val dev = paired[which]
-                settings = settings.copy(
-                    savedPrinterName = dev.name ?: "Thermal Printer",
-                    savedPrinterAddress = dev.address
-                )
-                MenuRepository.saveSettings(this, settings)
-                updatePrinterStatusLabel()
-                Toast.makeText(this, "Saved: ${settings.savedPrinterName}", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        val choices = paired.map { Triple("🖨️ ${it.name ?: "Printer"} (${it.address})", "#F8FAFC", "#0F172A") }
+        UiDialogs.showChoiceDialog(
+            activity = this,
+            icon = "🖨️",
+            title = "Bluetooth Printer Select Karein",
+            choices = choices
+        ) { which ->
+            val dev = paired[which]
+            settings = settings.copy(
+                savedPrinterName = dev.name ?: "Thermal Printer",
+                savedPrinterAddress = dev.address
+            )
+            MenuRepository.saveSettings(this, settings)
+            updatePrinterStatusLabel()
+            if (activeTab == MainTab.BLUETOOTH) renderBluetoothTab()
+            Toast.makeText(this, "Saved: ${settings.savedPrinterName}", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun executePrint(bitmap: Bitmap, onSuccess: () -> Unit) {
         if (settings.savedPrinterAddress.isBlank()) {
-            Toast.makeText(this, "Pehle upar tap karke Bluetooth Printer select karein", Toast.LENGTH_LONG).show()
-            ensureBtPermissionsAndPickPrinter()
+            Toast.makeText(this, "Pehle Bluetooth tab me Printer select karein", Toast.LENGTH_LONG).show()
+            switchTab(MainTab.BLUETOOTH)
             return
         }
         if (!hasBtPermissions()) {
@@ -760,144 +1509,41 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (ex: Exception) {
                 runOnUiThread {
-                    AlertDialog.Builder(this)
-                        .setTitle("Print Error")
-                        .setMessage("Printer se connect nahi ho paya:\n${ex.localizedMessage}\n\nCheck karein ki printer ON hai aur paired hai.")
-                        .setPositiveButton("Select Printer") { _, _ -> showBluetoothPrinterPicker() }
-                        .setNegativeButton("OK", null)
-                        .show()
+                    UiDialogs.showActionDialog(
+                        activity = this,
+                        icon = "⚠️",
+                        title = "Print Error",
+                        message = "Printer se connect nahi ho paya:\n${ex.localizedMessage}\n\nCheck karein ki printer ON hai aur paired hai.",
+                        primaryText = "Bluetooth Tab Kholein",
+                        primaryColor = currentTheme.primaryColor,
+                        cancelText = "Close"
+                    ) {
+                        switchTab(MainTab.BLUETOOTH)
+                    }
                 }
             }
         }
-    }
-
-    private fun showSettingsDialog() {
-        val sBinding = DialogSettingsBinding.inflate(layoutInflater)
-        val licState = SubscriptionManager.checkOfflineState(this)
-        val isTrial = licState.status.equals("trial", true) || licState.plan.equals("trial", true)
-        if (isTrial) {
-            val dLeft = licState.daysRemaining.coerceAtLeast(0)
-            sBinding.tvSubBadgeSettings.text = "⏳ TRIAL PERIOD • $dLeft DAYS LEFT"
-            sBinding.tvSubBadgeSettings.setTextColor(Color.parseColor("#B45309"))
-            sBinding.tvSubStatusSettings.text =
-                "User ID: ${licState.userId.ifBlank { "-" }}\nPlan: Free Trial (No payment yet)\nTrial Ends: ${licState.expiryDate.ifBlank { "-" }}\nSupport WhatsApp: ${licState.whatsapp}"
-        } else {
-            val statusLabel = if (licState.isAllowed) "● ACTIVE PAID PLAN" else "● LOCKED / EXPIRED"
-            sBinding.tvSubBadgeSettings.text = statusLabel
-            sBinding.tvSubBadgeSettings.setTextColor(
-                Color.parseColor(if (licState.isAllowed) "#1B5E20" else "#C62828")
-            )
-            val planLabel = licState.plan.replaceFirstChar { it.uppercase() }
-            val expiryText = licState.expiryDate.ifBlank { "Not Synced" }
-            sBinding.tvSubStatusSettings.text =
-                "User ID: ${licState.userId.ifBlank { "-" }}\nPlan: $planLabel (₹${licState.activePrice})\nValid Till: $expiryText\nSupport WhatsApp: ${licState.whatsapp}"
-        }
-
-        sBinding.etShopName.setText(settings.shopName)
-        sBinding.etShopAddress.setText(settings.address)
-        sBinding.etShopPhone.setText(settings.phone)
-        sBinding.etFooterNote.setText(settings.footerNote)
-
-        when (settings.printLangMode) {
-            PrintLangMode.HINDI_AND_ENGLISH -> sBinding.rbLangBoth.isChecked = true
-            PrintLangMode.HINDI_ONLY -> sBinding.rbLangHindi.isChecked = true
-            PrintLangMode.ENGLISH_ONLY -> sBinding.rbLangEnglish.isChecked = true
-        }
-
-        fun collectSettingsFromDialog(): ShopSettings {
-            val lang = when {
-                sBinding.rbLangHindi.isChecked -> PrintLangMode.HINDI_ONLY
-                sBinding.rbLangEnglish.isChecked -> PrintLangMode.ENGLISH_ONLY
-                else -> PrintLangMode.HINDI_AND_ENGLISH
-            }
-            return settings.copy(
-                shopName = sBinding.etShopName.text.toString().ifBlank { "Sukhdev Dabha" },
-                address = sBinding.etShopAddress.text.toString(),
-                phone = sBinding.etShopPhone.text.toString(),
-                footerNote = sBinding.etFooterNote.text.toString(),
-                printLangMode = lang
-            )
-        }
-
-        sBinding.btnTestPrint.setOnClickListener {
-            settings = collectSettingsFromDialog()
-            MenuRepository.saveSettings(this, settings)
-            binding.tvShopTitle.text = settings.shopName
-
-            val sampleItem = allMenuItems.firstOrNull()
-                ?: MenuItem(1, "तन्दूरी रोटी", "Tandoori Roti", MenuCategory.ROTI, singlePrice = 8)
-            val sampleCart = listOf(CartEntry(sampleItem, PortionType.SINGLE, sampleItem.singlePrice ?: 100, 1))
-            val bmp = EscPosPrinter.renderReceiptBitmap(settings, sampleCart, 0, "TEST PRINT")
-            executePrint(bmp) {}
-        }
-
-        sBinding.btnResetMenu.setOnClickListener {
-            AlertDialog.Builder(this)
-                .setTitle("Reset Menu?")
-                .setMessage("Kya aap saare 97 menu items default par reset karna chahte hain?")
-                .setPositiveButton("Reset") { _, _ ->
-                    allMenuItems = MenuRepository.resetMenuToDefault(this)
-                    applyFilters()
-                    Toast.makeText(this, "Menu reset ho gaya", Toast.LENGTH_SHORT).show()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-        }
-
-        val settingsDialog = AlertDialog.Builder(this)
-            .setView(sBinding.root)
-            .setPositiveButton("Save") { _, _ ->
-                settings = collectSettingsFromDialog()
-                MenuRepository.saveSettings(this, settings)
-                binding.tvShopTitle.text = settings.shopName
-                Toast.makeText(this, "Settings Saved", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Cancel", null)
-            .create()
-
-        sBinding.btnUpgradeSettings.setOnClickListener {
-            settingsDialog.dismiss()
-            viewingPlansManually = true
-            applyLicenseUi(SubscriptionManager.checkOfflineState(this))
-        }
-
-        sBinding.btnDailyReportSettings.setOnClickListener {
-            settingsDialog.dismiss()
-            showDailyReportDialog()
-        }
-
-        sBinding.btnLogoutUser.setOnClickListener {
-            AlertDialog.Builder(this)
-                .setTitle("Switch User / Logout?")
-                .setMessage("Isse aap dusri User ID se login kar sakenge.")
-                .setPositiveButton("Logout") { _, _ ->
-                    settingsDialog.dismiss()
-                    viewingPlansManually = false
-                    SubscriptionManager.logout(this)
-                    applyLicenseUi(SubscriptionManager.checkOfflineState(this))
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-        }
-
-        settingsDialog.show()
     }
 
     private fun showItemOptionsDialog(item: MenuItem) {
-        val options = arrayOf("Edit Price / Name", "Delete Item")
-        AlertDialog.Builder(this)
-            .setTitle("${item.number}. ${item.nameHi}")
-            .setItems(options) { _, which ->
-                if (which == 0) {
-                    showAddOrEditItemDialog(item)
-                } else {
-                    allMenuItems.removeAll { it.number == item.number }
-                    MenuRepository.saveMenu(this, allMenuItems)
-                    applyFilters()
-                    Toast.makeText(this, "Item deleted", Toast.LENGTH_SHORT).show()
-                }
+        UiDialogs.showChoiceDialog(
+            activity = this,
+            icon = "🍽️",
+            title = "${item.number}. ${item.nameHi}",
+            choices = listOf(
+                Triple("✏️ Edit Price / Name", "#EFF6FF", "#1D4ED8"),
+                Triple("🗑️ Delete Item", "#FEF2F2", "#B91C1C")
+            )
+        ) { which ->
+            if (which == 0) {
+                showAddOrEditItemDialog(item)
+            } else {
+                allMenuItems.removeAll { it.number == item.number }
+                MenuRepository.saveMenu(this, allMenuItems)
+                applyFilters()
+                Toast.makeText(this, "Item deleted", Toast.LENGTH_SHORT).show()
             }
-            .show()
+        }
     }
 
     private fun showAddOrEditItemDialog(existing: MenuItem?) {
@@ -907,7 +1553,7 @@ class MainActivity : AppCompatActivity() {
         iBinding.spCategory.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, catNames)
 
         if (existing != null) {
-            iBinding.tvItemDialogTitle.text = "Edit #${existing.number} ${existing.nameHi}"
+            iBinding.tvItemDialogTitle.text = "✏️ Edit #${existing.number} ${existing.nameHi}"
             iBinding.spCategory.setSelection(categories.indexOf(existing.category).coerceAtLeast(0))
             iBinding.etItemNameHi.setText(existing.nameHi)
             iBinding.etItemNameEn.setText(existing.nameEn)
@@ -915,59 +1561,60 @@ class MainActivity : AppCompatActivity() {
             existing.fullPrice?.let { iBinding.etFullPrice.setText(it.toString()) }
             existing.singlePrice?.let { iBinding.etSinglePrice.setText(it.toString()) }
         } else {
-            iBinding.tvItemDialogTitle.text = "Add New Menu Item"
+            iBinding.tvItemDialogTitle.text = "➕ Add New Menu Item"
         }
 
-        AlertDialog.Builder(this)
-            .setView(iBinding.root)
-            .setPositiveButton("Save") { _, _ ->
-                val nameHi = iBinding.etItemNameHi.text.toString().trim()
-                val nameEn = iBinding.etItemNameEn.text.toString().trim().ifBlank { nameHi }
-                if (nameHi.isEmpty()) {
-                    Toast.makeText(this, "Item ka naam daalein", Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
-                }
-                val cat = categories[iBinding.spCategory.selectedItemPosition]
-                val half = iBinding.etHalfPrice.text.toString().toIntOrNull()
-                val full = iBinding.etFullPrice.text.toString().toIntOrNull()
-                val single = iBinding.etSinglePrice.text.toString().toIntOrNull()
+        val itemDlg = UiDialogs.wrapModal(this, iBinding.root, true)
+        iBinding.btnItemSave.backgroundTintList = ColorStateList.valueOf(currentTheme.primaryColor)
+        iBinding.btnItemCancel.setOnClickListener { itemDlg.dismiss() }
+        iBinding.btnItemSave.setOnClickListener {
+            val nameHi = iBinding.etItemNameHi.text.toString().trim()
+            val nameEn = iBinding.etItemNameEn.text.toString().trim().ifBlank { nameHi }
+            if (nameHi.isEmpty()) {
+                Toast.makeText(this, "Item ka naam daalein", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val cat = categories[iBinding.spCategory.selectedItemPosition]
+            val half = iBinding.etHalfPrice.text.toString().toIntOrNull()
+            val full = iBinding.etFullPrice.text.toString().toIntOrNull()
+            val single = iBinding.etSinglePrice.text.toString().toIntOrNull()
 
-                if (half == null && full == null && single == null) {
-                    Toast.makeText(this, "Kam se kam ek price daalein", Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
-                }
+            if (half == null && full == null && single == null) {
+                Toast.makeText(this, "Kam se kam ek price daalein", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
 
-                if (existing != null) {
-                    val idx = allMenuItems.indexOfFirst { it.number == existing.number }
-                    if (idx >= 0) {
-                        allMenuItems[idx] = existing.copy(
-                            nameHi = nameHi,
-                            nameEn = nameEn,
-                            category = cat,
-                            halfPrice = if (single == null) half else null,
-                            fullPrice = if (single == null) full else null,
-                            singlePrice = single
-                        )
-                    }
-                } else {
-                    val nextNum = (allMenuItems.maxOfOrNull { it.number } ?: 97) + 1
-                    allMenuItems.add(
-                        MenuItem(
-                            number = nextNum,
-                            nameHi = nameHi,
-                            nameEn = nameEn,
-                            category = cat,
-                            halfPrice = if (single == null) half else null,
-                            fullPrice = if (single == null) full else null,
-                            singlePrice = single
-                        )
+            if (existing != null) {
+                val idx = allMenuItems.indexOfFirst { it.number == existing.number }
+                if (idx >= 0) {
+                    allMenuItems[idx] = existing.copy(
+                        nameHi = nameHi,
+                        nameEn = nameEn,
+                        category = cat,
+                        halfPrice = if (single == null) half else null,
+                        fullPrice = if (single == null) full else null,
+                        singlePrice = single
                     )
                 }
-                MenuRepository.saveMenu(this, allMenuItems)
-                applyFilters()
-                Toast.makeText(this, "Menu updated!", Toast.LENGTH_SHORT).show()
+            } else {
+                val nextNum = (allMenuItems.maxOfOrNull { it.number } ?: 97) + 1
+                allMenuItems.add(
+                    MenuItem(
+                        number = nextNum,
+                        nameHi = nameHi,
+                        nameEn = nameEn,
+                        category = cat,
+                        halfPrice = if (single == null) half else null,
+                        fullPrice = if (single == null) full else null,
+                        singlePrice = single
+                    )
+                )
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+            MenuRepository.saveMenu(this, allMenuItems)
+            applyFilters()
+            itemDlg.dismiss()
+            Toast.makeText(this, "Menu updated!", Toast.LENGTH_SHORT).show()
+        }
+        itemDlg.show()
     }
 }
